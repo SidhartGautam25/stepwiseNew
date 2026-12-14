@@ -60,13 +60,20 @@ The **Catalog Service** (`catalog-service`) is the single source of truth for wo
 workshop
 ├── id (UUID)
 ├── slug (UNIQUE)
-├── repo_full_name
+├── repo_full_name (nullable; primary repo or legacy single-repo)
 ├── installation_id (nullable)
 ├── access (public | private)
 ├── status (active | archived)
-└── latest_published_id ────────────┐
-                                    │ points to latest active
-workshop_version <──────────────────┘ published version
+├── latest_published_id ────────────┐
+│                                   │ points to latest active
+├── workshop_language_repo (1:N)    │ published version
+│   ├── language (go | python | ...)│
+│   ├── repo_full_name (UNIQUE)     │
+│   ├── installation_id (nullable)  │
+│   ├── is_primary (boolean)        │
+│   └── last_main_sha               │
+│                                   │
+workshop_version <──────────────────┘
 ├── id (UUID)
 ├── workshop_id (FK -> workshop.id)
 ├── version (e.g. "draft", "1.0.0", "1.1.0")
@@ -99,7 +106,7 @@ workshop_version <──────────────────┘ publ
         └── size
 
 ingest_run
-├── id (UUID), workshop_id, trigger (webhook | manual | publish)
+├── id (UUID), workshop_id, language, repo_full_name, trigger (webhook | manual | publish)
 ├── status (pending | running | completed | failed)
 └── log_excerpt
 
@@ -161,14 +168,16 @@ Catalog subscribes to `platform.events` on RabbitMQ:
 |---|---|---|---|---|
 | `GET` | `/v1/workshops/:slug/chapters/:chId?level=` | Chapter intro & steps | JWT | User enrolled & chapter unlocked |
 | `GET` | `/v1/workshops/:slug/chapters/:chId/steps/:stepId?level=` | Step task, theory, hint | JWT | User enrolled & chapter unlocked |
-| `GET` | `/v1/workshops/:slug/starter?language=` | Presigned S3 starter download URL | JWT | User enrolled in workshop |
+| `GET` | `/v1/workshops/:slug/starter?language=` | Presigned S3 starter download URL (`S3_PUBLIC_ENDPOINT`), checksum, size & git instructions | JWT | User enrolled in workshop |
 
 ### 5.3 Administrative Endpoints
 | Method | Route | Description | Auth Mode |
 |---|---|---|---|
-| `POST` | `/v1/admin/workshops` | Register workshop repo | JWT + `admin` |
-| `GET` | `/v1/admin/workshops` | List all workshops | JWT + `admin` |
-| `POST` | `/v1/admin/workshops/:slug/sync` | Trigger Git ingest job | JWT + `admin` |
+| `POST` | `/v1/admin/workshops` | Register single or multi-repo workshop (`languageRepos`) | JWT + `admin` |
+| `POST` | `/v1/admin/workshops/:slug/repos` | Attach or update a language repository mapping | JWT + `admin` |
+| `GET` | `/v1/admin/workshops` | List all workshops & language repos | JWT + `admin` |
+| `POST` | `/v1/admin/workshops/:slug/sync` | Trigger Git ingest job (all or single `language`) | JWT + `admin` |
+| `GET` | `/v1/admin/workshops/:slug/ingest-runs` | Poll ingest run statuses & lint logs | JWT + `admin` |
 | `GET` | `/v1/admin/workshops/:slug/versions` | List versions & lint reports | JWT + `admin` |
 | `POST` | `/v1/admin/workshops/:slug/versions/:verId/publish` | Promote draft to SemVer | JWT + `admin` |
 | `POST` | `/v1/admin/workshops/:slug/deprecate` | Mark version as deprecated | JWT + `admin` |
@@ -185,16 +194,24 @@ Catalog subscribes to `platform.events` on RabbitMQ:
 
 ## 6. Authoring & Verification Runbook
 
-### Scaffolding and Authoring Locally
+### Scaffolding and Publishing Externally (Outside the Monorepo)
 ```bash
-# 1. Create a new workshop
-pnpm author new-workshop build-kv-store --languages go,python
+# 1. Scaffold a multi-repo workshop workspace outside the monorepo
+handrail-author new-workshop build-kv-store --languages go,python --org your-org
+cd build-kv-store
 
-# 2. Add chapters
-pnpm author new-chapter 01-tcp-server --title "TCP Server"
+# 2. Add chapters and sync canonical docs/tests across language repos
+handrail-author new-chapter tcp-server
+handrail-author sync-content --commit
 
-# 3. Lint content against all 12 rules
-pnpm author lint --all
+# 3. Lint all language repos across all branches
+handrail-author lint
+
+# 4. Register, ingest & publish via API Gateway
+handrail-author login
+handrail-author remote register
+handrail-author remote sync
+handrail-author remote publish 1.0.0
 ```
 
 ### Running the End-to-End Smoke Test

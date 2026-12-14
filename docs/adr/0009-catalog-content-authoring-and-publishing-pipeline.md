@@ -48,3 +48,18 @@ We need a clean, decoupled architecture where:
 ## Consequences
 - **Positive**: Low operational overhead (no merge workers, no continuous branch syncing), zero runtime GitHub dependency, zero user data in catalog, high security and tamper-resistance.
 - **Negative**: Authors must manually or via `handrail-author cascade` propagate fixes from an earlier chapter to subsequent chapter branches.
+
+---
+
+## Amendment (External Multi-Repo Language Tracks)
+
+To keep the application monorepo purely code-only and avoid cross-language branch merge conflicts inside a single repository:
+
+1. **One Repository per `(Workshop, Language)`**:
+   - A workshop available in N languages (e.g. `go`, `javascript`, `python`, `java`, `rust`) is stored across N dedicated repositories (`<slug>-<lang>`), mapped in `catalog-service` via `WorkshopLanguageRepo` (`workshop_language_repos`).
+   - Each repository uses `starter/` on `main` and `solution/` + `handrail/` on `chapter/<chapterId>` branches (while `content-core` and `PackagingService` remain backward-compatible with legacy `starters/<lang>/` and `solutions/<lang>/`).
+2. **Canonical Content Synced by CLI**:
+   - Locally, workshops live outside the application monorepo inside an umbrella folder tracked by `.handrail-workspace.yaml` with shared Markdown and tests authored once under `_curriculum/`.
+   - `handrail-author sync-content` mirrors `_curriculum/` into every language repository so each repository remains independently valid and lintable.
+3. **Unified Catalog Starter Delivery**:
+   - Starter downloads are served by `catalog-service` (`GET /v1/workshops/:slug/starter?language=...`) via S3/MinIO presigned URLs (`S3_PUBLIC_ENDPOINT`), replacing monorepo disk reads in `starter-service`.
