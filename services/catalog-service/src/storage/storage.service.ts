@@ -21,6 +21,7 @@ export interface PutObjectResult {
 export class StorageService implements OnModuleInit {
   private readonly logger = new Logger(StorageService.name);
   private readonly s3: S3Client;
+  private readonly publicS3: S3Client;
   private readonly bucket: string;
 
   constructor(@Inject(CatalogConfigService) private readonly config: CatalogConfigService) {
@@ -34,6 +35,20 @@ export class StorageService implements OnModuleInit {
       },
       forcePathStyle: this.config.s3ForcePathStyle,
     });
+
+    const publicEndpoint = this.config.s3PublicEndpoint || this.config.s3Endpoint;
+    this.publicS3 =
+      publicEndpoint === this.config.s3Endpoint
+        ? this.s3
+        : new S3Client({
+            endpoint: publicEndpoint,
+            region: this.config.s3Region,
+            credentials: {
+              accessKeyId: this.config.s3AccessKey,
+              secretAccessKey: this.config.s3SecretKey,
+            },
+            forcePathStyle: this.config.s3ForcePathStyle,
+          });
   }
 
   async onModuleInit(): Promise<void> {
@@ -127,7 +142,7 @@ export class StorageService implements OnModuleInit {
         : undefined,
     });
 
-    return getSignedUrl(this.s3, command, { expiresIn: ttlSeconds });
+    return getSignedUrl(this.publicS3, command, { expiresIn: ttlSeconds });
   }
 
   async isHealthy(): Promise<boolean> {

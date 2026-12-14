@@ -7,6 +7,7 @@ const ConfigSchema = z.object({
   redisUrl: z.string().default('redis://localhost:6379'),
   rabbitmqUrl: z.string().default('amqp://localhost:5672'),
   s3Endpoint: z.string().default('http://localhost:9000'),
+  s3PublicEndpoint: z.string().optional(),
   s3Region: z.string().default('us-east-1'),
   s3AccessKey: z.string().default('minioadmin'),
   s3SecretKey: z.string().default('minioadminpassword'),
@@ -35,6 +36,7 @@ export class CatalogConfigService {
       redisUrl: process.env.REDIS_URL,
       rabbitmqUrl: process.env.RABBITMQ_URL,
       s3Endpoint: process.env.S3_ENDPOINT,
+      s3PublicEndpoint: process.env.S3_PUBLIC_ENDPOINT,
       s3Region: process.env.S3_REGION,
       s3AccessKey: process.env.S3_ACCESS_KEY,
       s3SecretKey: process.env.S3_SECRET_KEY,
@@ -65,6 +67,9 @@ export class CatalogConfigService {
   }
   get s3Endpoint(): string {
     return this.config.s3Endpoint;
+  }
+  get s3PublicEndpoint(): string {
+    return this.config.s3PublicEndpoint || this.config.s3Endpoint;
   }
   get s3Region(): string {
     return this.config.s3Region;

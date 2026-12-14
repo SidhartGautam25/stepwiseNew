@@ -9,7 +9,32 @@ import type {
   WorkshopProgressResponseDto,
   EnrollResponseDto,
   StarterInfoResponseDto,
+  StarterDownloadUrlV1,
 } from '@app/contracts';
+
+function toStarterInfo(
+  workshopSlug: string,
+  language: string,
+  res: StarterDownloadUrlV1 | StarterInfoResponseDto,
+): StarterInfoResponseDto {
+  const anyRes = res as any;
+  return {
+    workshopSlug: anyRes.workshopSlug || workshopSlug,
+    language: anyRes.language || language,
+    version: anyRes.version || '1.0.0',
+    checksum: anyRes.checksum || '',
+    fileSize: typeof anyRes.fileSize === 'number' ? anyRes.fileSize : 0,
+    downloadUrl: anyRes.downloadUrl || anyRes.url,
+    instructions: anyRes.instructions || {
+      gitInit: 'git init',
+      gitAdd: 'git add .',
+      gitCommit: 'git commit -m "initial starter commit"',
+      gitBranch: 'git branch -M main',
+      gitRemote: `git remote add origin https://github.com/<your-username>/${workshopSlug}-${language}.git`,
+      gitPush: 'git push -u origin main',
+    },
+  };
+}
 
 export function useEnrollment(workshopSlug: string) {
   const queryClient = useQueryClient();
@@ -42,13 +67,13 @@ export function useEnrollment(workshopSlug: string) {
         },
       );
 
-      // 2. Fetch starter metadata with signed download URL from starter-service
-      const starterRes = await apiFetch<StarterInfoResponseDto>(
+      // 2. Fetch starter signed download URL & metadata from catalog-service
+      const rawStarter = await apiFetch<StarterDownloadUrlV1>(
         API_CONFIG.endpoints.starterInfo(workshopSlug, language),
         { method: 'GET' },
       );
 
-      setActiveStarter(starterRes);
+      setActiveStarter(toStarterInfo(workshopSlug, language, rawStarter));
       setDownloadModalOpen(true);
       return enrollRes;
     },
@@ -65,15 +90,16 @@ export function useEnrollment(workshopSlug: string) {
     },
   });
 
-  // 3. Quick fetch starter info if already enrolled
+  // 3. Quick fetch starter info if already enrolled (via catalog-service S3 presigned URL)
   const fetchStarter = async (language: string) => {
-    const starterRes = await apiFetch<StarterInfoResponseDto>(
+    const rawStarter = await apiFetch<StarterDownloadUrlV1>(
       API_CONFIG.endpoints.starterInfo(workshopSlug, language),
       { method: 'GET' },
     );
-    setActiveStarter(starterRes);
+    const normalized = toStarterInfo(workshopSlug, language, rawStarter);
+    setActiveStarter(normalized);
     setDownloadModalOpen(true);
-    return starterRes;
+    return normalized;
   };
 
   return {

@@ -21,10 +21,21 @@ if (fs.existsSync(envPath)) {
 }
 
 async function syncContentToCatalog() {
-  const contentDir = path.resolve(process.cwd(), 'content');
+  const dirFlagIdx = process.argv.indexOf('--dir');
+  const explicitDir =
+    dirFlagIdx !== -1 && process.argv[dirFlagIdx + 1]
+      ? process.argv[dirFlagIdx + 1]
+      : process.env.CONTENT_DIR;
+
+  const contentDir = explicitDir
+    ? path.resolve(process.cwd(), explicitDir)
+    : path.resolve(process.cwd(), 'content');
+
   if (!fs.existsSync(contentDir)) {
-    console.error(`[Handrail Content Sync] Content directory not found: ${contentDir}`);
-    return false;
+    console.log(
+      `[Handrail Content Sync] No local content directory at ${contentDir}. Skipping local seed — publish workshops via 'handrail-author remote register/sync/publish' instead.`,
+    );
+    return true;
   }
 
   console.log(`[Handrail Content Sync] Scanning workshops in: ${contentDir}...`);

@@ -43,7 +43,13 @@ export class DeliveryService {
     }
 
     // Check access with profile-service (fail-closed if down)
-    const access = await this.accessPolicy.checkAccess(user.id, slug);
+    let access = await this.accessPolicy.checkAccess(user.id, slug);
+
+    // Avoid stale negative Redis cache race immediately after checkout/enrollment
+    if (!access.enrolled && typeof (this.accessPolicy as any).invalidate === 'function') {
+      await (this.accessPolicy as any).invalidate(user.id, slug);
+      access = await this.accessPolicy.checkAccess(user.id, slug);
+    }
 
     if (!access.enrolled) {
       throw new ForbiddenException(`You must be enrolled in "${slug}" to download starter repositories`);
@@ -59,11 +65,12 @@ export class DeliveryService {
       throw new NotFoundException(`Version "${targetVersionId}" not found for "${slug}"`);
     }
 
+    const normalizedLang = language.toLowerCase();
     const artifact = await this.prisma.artifact.findFirst({
       where: {
         versionId: targetVersionId,
         kind: 'starter_zip',
-        language: language.toLowerCase(),
+        language: normalizedLang,
       },
     });
 
@@ -73,7 +80,7 @@ export class DeliveryService {
       );
     }
 
-    const filename = `${slug}-${language}-starter.zip`;
+    const filename = `${slug}-${normalizedLang}-starter.zip`;
     const signedUrl = await this.storage.getSignedDownloadUrl(
       artifact.storageKey,
       300,
@@ -82,10 +89,22 @@ export class DeliveryService {
 
     return {
       url: signedUrl,
+      downloadUrl: signedUrl,
       filename,
-      language: language.toLowerCase(),
+      workshopSlug: slug,
+      language: normalizedLang,
       version: versionRow.version,
+      checksum: artifact.sha256 || '',
+      fileSize: artifact.size || 0,
       expiresAt: new Date(Date.now() + 300 * 1000).toISOString(),
+      instructions: {
+        gitInit: 'git init',
+        gitAdd: 'git add .',
+        gitCommit: 'git commit -m "initial starter commit"',
+        gitBranch: 'git branch -M main',
+        gitRemote: `git remote add origin https://github.com/<your-username>/${slug}-${normalizedLang}.git`,
+        gitPush: 'git push -u origin main',
+      },
     };
   }
 }
