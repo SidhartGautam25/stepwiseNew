@@ -257,7 +257,7 @@ Then open [http://localhost:3000/workshops](http://localhost:3000/workshops) in 
 | **6. Creating a New External Workshop** *(Outside Monorepo)* | `cd D:\workshops`<br>`handrail-author new-workshop build-your-own-dns --languages go,python --org <org>` | Scaffolds `_curriculum/`, `.handrail-workspace.yaml`, and 1 Git repository per language (`<slug>-go`, `<slug>-python`, etc.). |
 | **7. Day-to-Day Content Updates** *(Outside Monorepo)* | Edit `_curriculum/` or `<slug>-<lang>/solution/`<br>`handrail-author sync-content --commit`<br>`handrail-author lint` -> `cascade` -> `push`<br>`handrail-author remote sync`<br>`handrail-author remote publish <semver>` | Syncs canonical markdown & tests across all language repos, validates all 12 lint rules, pushes to GitHub, triggers `catalog-service` ingest, and promotes a new immutable SemVer release. |
 
-See [docs/authoring.md](docs/authoring.md) for the complete external multi-repo authoring manual.
+See [docs/authoring.md](docs/authoring.md) for the complete external multi-repo authoring manual, and [docs/author-cli.md](docs/author-cli.md) for publishing, installing, and updating `handrail-author`.
 
 ---
 

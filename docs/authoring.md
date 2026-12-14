@@ -105,6 +105,8 @@ handrail-author --version
 ```
 
 > **Note for developers updating CLI code**: Whenever you modify `packages/content-core` or `tools/author`, re-run `pnpm --filter @app/content-core build && pnpm --filter handrail-author build` (your global `npm link` automatically picks up the rebuilt `dist/cli.bundle.mjs`).
+>
+> **Distributing to external content creators?** See [docs/author-cli.md](author-cli.md) for publishing `handrail-author` to npm / GitHub Packages or `.tgz`, full CLI command flags, and upgrading versions.
 
 ---
 
