@@ -1,4 +1,4 @@
-import { Controller, Inject, Post, Get, Param, Body, Query, ForbiddenException } from '@nestjs/common';
+import { Controller, Inject, Post, Get, Param, Body, Query, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { EnrollmentService } from './enrollment.service.js';
 import { CurrentUser } from '@app/auth';
 import type { AuthenticatedUser } from '@app/contracts';
@@ -43,13 +43,17 @@ export class EnrollmentController {
     @Query('language') language: string | undefined,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    const userId = user?.id || '11111111-2222-3333-4444-555555555555';
-    return this.enrollmentService.getProgress(userId, workshopSlug, language);
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.enrollmentService.getProgress(user.id, workshopSlug, language);
   }
 
   @Get('progress')
   async getAllProgress(@CurrentUser() user: AuthenticatedUser) {
-    const userId = user?.id || '11111111-2222-3333-4444-555555555555';
-    return this.enrollmentService.getAllProgress(userId);
+    if (!user?.id) {
+      throw new UnauthorizedException('Authentication required');
+    }
+    return this.enrollmentService.getAllProgress(user.id);
   }
 }

@@ -26,6 +26,14 @@ export class PaymentConfigService {
 
   constructor() {
     this.config = PaymentConfigSchema.parse(process.env);
+    if (this.config.NODE_ENV === 'production') {
+      if (this.config.SUPABASE_JWT_SECRET === 'super-secret-jwt-token-with-minimum-32-chars-long!') {
+        throw new Error('Production error: SUPABASE_JWT_SECRET must not use the default dev secret.');
+      }
+      if (this.config.SERVICE_SECRET === 'dev_internal_sync_token_secret') {
+        throw new Error('Production error: SERVICE_SECRET must not use the default dev secret.');
+      }
+    }
   }
 
   get port(): number {

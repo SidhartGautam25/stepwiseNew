@@ -123,8 +123,8 @@ export function useRazorpayCheckout() {
           throw new Error('Could not load Razorpay checkout modal. Please check your network connection.');
         }
 
-        // 3. Open Razorpay Checkout modal
-        const keyId = env.NEXT_PUBLIC_RAZORPAY_KEY_ID || orderData.keyId;
+        // 3. Open Razorpay Checkout modal (prefer backend-issued order keyId so live/test matches payment-service)
+        const keyId = orderData.keyId || env.NEXT_PUBLIC_RAZORPAY_KEY_ID;
 
         const options = {
           key: keyId,

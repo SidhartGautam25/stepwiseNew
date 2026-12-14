@@ -7,11 +7,25 @@ export class CsrfProtectionMiddleware implements NestMiddleware {
   private allowedOrigins: string[];
 
   constructor() {
-    const rawOrigins = process.env.CORS_ALLOWED_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000';
-    this.allowedOrigins = rawOrigins
-      .split(',')
-      .map((o) => o.trim().toLowerCase().replace(/\/+$/, ''))
-      .filter(Boolean);
+    const rawOrigins = [
+      process.env.CORS_ALLOWED_ORIGINS,
+      process.env.FRONTEND_URL,
+      process.env.NEXT_PUBLIC_APP_URL,
+      ...(process.env.NODE_ENV !== 'production'
+        ? ['http://localhost:3000', 'http://127.0.0.1:3000']
+        : []),
+    ]
+      .filter(Boolean)
+      .join(',');
+
+    this.allowedOrigins = Array.from(
+      new Set(
+        rawOrigins
+          .split(',')
+          .map((o) => o.trim().toLowerCase().replace(/\/+$/, ''))
+          .filter(Boolean),
+      ),
+    );
   }
 
   use(req: Request, res: Response, next: NextFunction) {

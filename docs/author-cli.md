@@ -163,16 +163,18 @@ handrail-author remote publish 1.0.0
 
 | Command | Description | Key Flags |
 |---|---|---|
-| `handrail-author login` | Authenticates with `/v1/auth/login` (or saves a direct Bearer token) to `~/.handrail/config.json`. | `--api-url <url>`, `-e, --email`, `-p, --password`, `-t, --token`, `--org <org>` |
-| `handrail-author whoami` | Verifies active CLI session against `/v1/auth/me`. | — |
+| `handrail-author login` | Authenticates with `/v1/auth/login` (or saves a direct Bearer token) into a named profile in `~/.handrail/config.json`. | `--env dev\|prod`, `--api-url <url>`, `-e, --email`, `-p, --password`, `-t, --token`, `--org <org>` |
+| `handrail-author whoami` | Verifies active CLI session against `/v1/auth/me`. | `--env dev\|prod` |
+| `handrail-author env list` | Lists all configured CLI profiles (`dev`, `prod`) and shows the active target. | — |
+| `handrail-author env use <profile>` | Switches default active CLI profile (`dev` or `prod`). | — |
 | `handrail-author github init` | Uses `gh` CLI to create `<org>/<slug>-<lang>` GitHub repos, set `origin`, optionally push, and configure webhooks. | `--public`, `--push`, `--webhook`, `--webhook-url <url>`, `--webhook-secret <secret>` |
-| `handrail-author remote register` | Registers workshop & all language repos (`languageRepos`) in `catalog-service`. | `--access public\|private`, `--installation-id <id>`, `--update` |
-| `handrail-author remote sync` | Triggers catalog ingest and polls `ingest-runs` until every language completes or prints lint errors. | `-l, --lang <lang>`, `-f, --force`, `--no-wait`, `--timeout-seconds <sec>` |
-| `handrail-author remote status` | Shows draft/published versions, artifact counts, lint status, and recent ingest runs. | — |
-| `handrail-author remote publish <semver>` | Promotes verified draft to an immutable SemVer release (e.g. `1.0.0`). | `-n, --notes <markdown>`, `--version-id <id>` |
-| `handrail-author remote deprecate <semver>` | Marks a published version as deprecated. | `-r, --reason <text>` |
+| `handrail-author remote register` | Registers workshop & all language repos (`languageRepos`) in `catalog-service` (prompts confirmation in `prod`). | `--env dev\|prod`, `--access public\|private`, `--installation-id <id>`, `--update`, `-y, --yes` |
+| `handrail-author remote sync` | Triggers catalog ingest and polls `ingest-runs` until every language completes or prints lint errors. | `--env dev\|prod`, `-l, --lang <lang>`, `-f, --force`, `--no-wait`, `--timeout-seconds <sec>` |
+| `handrail-author remote status` | Shows draft/published versions, artifact counts, lint status, and recent ingest runs. | `--env dev\|prod` |
+| `handrail-author remote publish <semver>` | Promotes verified draft to an immutable SemVer release (prompts confirmation in `prod`). | `--env dev\|prod`, `-n, --notes <markdown>`, `--version-id <id>`, `-y, --yes` |
+| `handrail-author remote deprecate <semver>` | Marks a published version as deprecated (prompts confirmation in `prod`). | `--env dev\|prod`, `-r, --reason <text>`, `-y, --yes` |
 
-Environment variable overrides: `HANDRAIL_API_URL`, `HANDRAIL_TOKEN`, `HANDRAIL_GITHUB_ORG`, `HANDRAIL_CONFIG_DIR`.
+Environment variable overrides: `HANDRAIL_ENV`, `HANDRAIL_API_URL`, `HANDRAIL_TOKEN`, `HANDRAIL_GITHUB_ORG`, `HANDRAIL_CONFIG_DIR`.
 
 ---
 

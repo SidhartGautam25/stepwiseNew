@@ -22,11 +22,24 @@ async function bootstrap() {
   app.use(helmet());
 
   // 2. Strict CORS allowlist with credentials (never wildcard)
-  const rawOrigins = process.env.CORS_ALLOWED_ORIGINS || 'http://localhost:3000,http://127.0.0.1:3000';
-  const allowedOrigins = rawOrigins
-    .split(',')
-    .map((o) => o.trim().toLowerCase().replace(/\/+$/, ''))
-    .filter(Boolean);
+  const isProd = process.env.NODE_ENV === 'production';
+  const rawOrigins = [
+    process.env.CORS_ALLOWED_ORIGINS,
+    process.env.FRONTEND_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+    ...(!isProd ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : []),
+  ]
+    .filter(Boolean)
+    .join(',');
+
+  const allowedOrigins = Array.from(
+    new Set(
+      rawOrigins
+        .split(',')
+        .map((o) => o.trim().toLowerCase().replace(/\/+$/, ''))
+        .filter(Boolean),
+    ),
+  );
 
   app.enableCors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
@@ -36,8 +49,7 @@ async function bootstrap() {
       const cleanOrigin = origin.toLowerCase().replace(/\/+$/, '');
       if (
         allowedOrigins.includes(cleanOrigin) ||
-        cleanOrigin.includes('localhost:') ||
-        cleanOrigin.includes('127.0.0.1:')
+        (!isProd && (cleanOrigin.includes('localhost:') || cleanOrigin.includes('127.0.0.1:')))
       ) {
         return callback(null, true);
       }

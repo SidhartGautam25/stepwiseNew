@@ -51,6 +51,15 @@ export class CatalogConfigService {
       supabaseJwtSecret: process.env.SUPABASE_JWT_SECRET,
       profileServiceUrl: (process.env.PROFILE_SERVICE_URL || 'http://127.0.0.1:4004').replace('//localhost:', '//127.0.0.1:'),
     });
+
+    if (process.env.NODE_ENV === 'production') {
+      if (this.config.supabaseJwtSecret === 'super-secret-jwt-token-with-minimum-32-chars-long!') {
+        throw new Error('Production error: SUPABASE_JWT_SECRET must not use the default dev secret.');
+      }
+      if (this.config.serviceSecret === 'dev_internal_sync_token_secret') {
+        throw new Error('Production error: SERVICE_SECRET must not use the default dev secret.');
+      }
+    }
   }
 
   get port(): number {

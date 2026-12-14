@@ -9,7 +9,7 @@ export class EnrollmentRepository {
   ) {}
 
   async findEnrollment(userId: string, workshopSlug: string, language: string) {
-    const direct = await this.prisma.enrollment.findUnique({
+    return this.prisma.enrollment.findUnique({
       where: {
         userId_workshopSlug_language: {
           userId,
@@ -23,41 +23,11 @@ export class EnrollmentRepository {
         },
       },
     });
-
-    if (direct) {
-      return direct;
-    }
-
-    if (userId !== '11111111-2222-3333-4444-555555555555') {
-      return this.prisma.enrollment.findUnique({
-        where: {
-          userId_workshopSlug_language: {
-            userId: '11111111-2222-3333-4444-555555555555',
-            workshopSlug,
-            language,
-          },
-        },
-        include: {
-          steps: {
-            orderBy: { globalOrder: 'asc' },
-          },
-        },
-      });
-    }
-
-    return null;
   }
 
   async findUserEnrollments(userId: string) {
     return this.prisma.enrollment.findMany({
-      where: {
-        OR: [
-          { userId },
-          ...(userId !== '11111111-2222-3333-4444-555555555555'
-            ? [{ userId: '11111111-2222-3333-4444-555555555555' }]
-            : []),
-        ],
-      },
+      where: { userId },
       include: {
         steps: {
           orderBy: { globalOrder: 'asc' },

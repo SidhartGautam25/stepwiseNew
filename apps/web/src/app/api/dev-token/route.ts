@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import * as jose from 'jose';
 
 export async function GET() {
+  if (process.env.NODE_ENV === 'production') {
+    return NextResponse.json({ error: 'Not Found' }, { status: 404 });
+  }
+
   const secret = process.env.SUPABASE_JWT_SECRET || 'super-secret-jwt-token-with-minimum-32-chars-long!';
   const rawSecret = new TextEncoder().encode(secret);
 

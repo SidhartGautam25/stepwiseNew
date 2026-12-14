@@ -1,6 +1,8 @@
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
 import { success, error, warn, info, bold } from '../utils/format.js';
 import { findWorkspaceRoot } from '../utils/workspace.js';
-import { apiRequest, CliHttpError } from '../utils/config.js';
+import { apiRequest, CliHttpError, loadCliConfig } from '../utils/config.js';
 
 function requireWorkspace(cwd = process.cwd()) {
   const ws = findWorkspaceRoot(cwd);
@@ -17,13 +19,53 @@ function requireWorkspace(cwd = process.cwd()) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+async function confirmProdAction(
+  actionLabel: string,
+  envName: string | undefined,
+  skipConfirm?: boolean,
+): Promise<void> {
+  const cfg = loadCliConfig(envName);
+  const tag = cfg.isProd ? `PRODUCTION (${cfg.profile})` : cfg.profile;
+  console.log(info(`Target: [${bold(tag)}] ${cfg.apiUrl}`));
+
+  if (!cfg.isProd || skipConfirm) {
+    return;
+  }
+
+  if (!input.isTTY) {
+    console.error(
+      error(
+        `Refusing non-interactive '${actionLabel}' against PRODUCTION without '--yes' flag.`,
+      ),
+    );
+    process.exit(1);
+  }
+
+  const rl = readline.createInterface({ input, output });
+  try {
+    const answer = await rl.question(
+      warn(`You are about to run '${actionLabel}' on PRODUCTION (${cfg.apiUrl}). Type 'yes' to continue: `),
+    );
+    if (answer.trim().toLowerCase() !== 'yes') {
+      console.log(info('Cancelled.'));
+      process.exit(0);
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 export async function runRemoteRegister(options: {
   access?: string;
   installationId?: string;
   update?: boolean;
+  env?: string;
+  yes?: boolean;
 } = {}): Promise<void> {
   const ws = requireWorkspace();
   const { slug, access, repos } = ws.manifest;
+
+  await confirmProdAction(`register ${slug}`, options.env, options.yes);
 
   const languageRepos = repos.map((r) => ({
     language: r.language,
@@ -37,6 +79,7 @@ export async function runRemoteRegister(options: {
   try {
     const created = await apiRequest<any>('/v1/admin/workshops', {
       method: 'POST',
+      env: options.env,
       body: {
         slug,
         access: options.access || (access === 'paid' ? 'private' : 'public'),
@@ -51,6 +94,7 @@ export async function runRemoteRegister(options: {
       for (const lr of languageRepos) {
         await apiRequest(`/v1/admin/workshops/${encodeURIComponent(slug)}/repos`, {
           method: 'POST',
+          env: options.env,
           body: lr,
         });
         console.log(`  ${success(`Synced repo mapping [${lr.language}] -> ${lr.repoFullName}`)}`);
@@ -68,20 +112,23 @@ export async function runRemoteSync(options: {
   force?: boolean;
   wait?: boolean;
   timeoutSeconds?: number;
+  env?: string;
 } = {}): Promise<void> {
   const ws = requireWorkspace();
   const { slug } = ws.manifest;
+  const cfg = loadCliConfig(options.env);
   const startedAt = Date.now();
 
   console.log(
     info(
-      `Triggering catalog ingest sync for '${bold(slug)}'${options.lang ? ` (language: ${options.lang})` : ''}...`,
+      `[${bold(cfg.profile)}] Triggering catalog ingest sync for '${bold(slug)}'${options.lang ? ` (language: ${options.lang})` : ''}...`,
     ),
   );
 
   try {
     await apiRequest(`/v1/admin/workshops/${encodeURIComponent(slug)}/sync`, {
       method: 'POST',
+      env: options.env,
       body: {
         force: Boolean(options.force),
         ...(options.lang ? { language: options.lang } : {}),
@@ -113,7 +160,9 @@ export async function runRemoteSync(options: {
         logExcerpt?: string | null;
         createdAt: string;
       }>
-    >(`/v1/admin/workshops/${encodeURIComponent(slug)}/ingest-runs?limit=20`);
+    >(`/v1/admin/workshops/${encodeURIComponent(slug)}/ingest-runs?limit=20`, {
+      env: options.env,
+    });
 
     const recentRuns = runs.filter((r) => new Date(r.createdAt).getTime() >= startedAt - 5000);
     if (recentRuns.length < expectedCount) {
@@ -150,9 +199,10 @@ export async function runRemoteSync(options: {
   console.log(warn(`Timed out waiting for ingest runs. Check 'handrail-author remote status'.`));
 }
 
-export async function runRemoteStatus(): Promise<void> {
+export async function runRemoteStatus(options: { env?: string } = {}): Promise<void> {
   const ws = requireWorkspace();
   const { slug } = ws.manifest;
+  const cfg = loadCliConfig(options.env);
 
   try {
     const [versions, runs] = await Promise.all([
@@ -167,7 +217,7 @@ export async function runRemoteStatus(): Promise<void> {
           lintReport?: { valid?: boolean; errorCount?: number; warningCount?: number };
           publishedAt?: string | null;
         }>
-      >(`/v1/admin/workshops/${encodeURIComponent(slug)}/versions`),
+      >(`/v1/admin/workshops/${encodeURIComponent(slug)}/versions`, { env: options.env }),
       apiRequest<
         Array<{
           id: string;
@@ -176,10 +226,12 @@ export async function runRemoteStatus(): Promise<void> {
           error?: string | null;
           createdAt: string;
         }>
-      >(`/v1/admin/workshops/${encodeURIComponent(slug)}/ingest-runs?limit=10`),
+      >(`/v1/admin/workshops/${encodeURIComponent(slug)}/ingest-runs?limit=10`, {
+        env: options.env,
+      }),
     ]);
 
-    console.log(`\n${bold(`Workshop: ${slug}`)}`);
+    console.log(`\n${bold(`Workshop: ${slug}`)} [${cfg.profile}: ${cfg.apiUrl}]`);
     console.log(bold('Versions:'));
     if (versions.length === 0) {
       console.log('  (none)');
@@ -210,16 +262,19 @@ export async function runRemoteStatus(): Promise<void> {
 
 export async function runRemotePublish(
   version: string,
-  options: { notes?: string; versionId?: string } = {},
+  options: { notes?: string; versionId?: string; env?: string; yes?: boolean } = {},
 ): Promise<void> {
   const ws = requireWorkspace();
   const { slug } = ws.manifest;
+
+  await confirmProdAction(`publish ${slug}@${version}`, options.env, options.yes);
 
   try {
     let targetVersionId = options.versionId;
     if (!targetVersionId) {
       const versions = await apiRequest<Array<{ id: string; kind: string; version: string }>>(
         `/v1/admin/workshops/${encodeURIComponent(slug)}/versions`,
+        { env: options.env },
       );
       const draft = versions.find((v) => v.kind === 'draft');
       if (!draft) {
@@ -233,6 +288,7 @@ export async function runRemotePublish(
       `/v1/admin/workshops/${encodeURIComponent(slug)}/versions/${encodeURIComponent(targetVersionId)}/publish`,
       {
         method: 'POST',
+        env: options.env,
         body: {
           version,
           ...(options.notes ? { releaseNotes: options.notes } : {}),
@@ -251,14 +307,17 @@ export async function runRemotePublish(
 
 export async function runRemoteDeprecate(
   version: string,
-  options: { reason?: string } = {},
+  options: { reason?: string; env?: string; yes?: boolean } = {},
 ): Promise<void> {
   const ws = requireWorkspace();
   const { slug } = ws.manifest;
 
+  await confirmProdAction(`deprecate ${slug}@${version}`, options.env, options.yes);
+
   try {
     await apiRequest(`/v1/admin/workshops/${encodeURIComponent(slug)}/deprecate`, {
       method: 'POST',
+      env: options.env,
       body: {
         version,
         ...(options.reason ? { reason: options.reason } : {}),

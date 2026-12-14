@@ -1,5 +1,9 @@
+import { getRuntimeEnv } from './env';
+
 export const API_CONFIG = {
-  baseUrl: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000',
+  get baseUrl() {
+    return getRuntimeEnv().NEXT_PUBLIC_API_URL;
+  },
   endpoints: {
     me: '/v1/me',
     workshops: '/v1/workshops',

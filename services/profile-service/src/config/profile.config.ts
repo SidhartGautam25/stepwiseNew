@@ -2,6 +2,19 @@ import { Injectable } from '@nestjs/common';
 
 @Injectable()
 export class ProfileConfigService {
+  constructor() {
+    if (process.env.NODE_ENV === 'production') {
+      const jwtSecret = process.env.SUPABASE_JWT_SECRET;
+      const serviceSecret = process.env.SERVICE_SECRET;
+      if (!jwtSecret || jwtSecret === 'super-secret-jwt-token-with-minimum-32-chars-long!') {
+        throw new Error('Production error: SUPABASE_JWT_SECRET must be set and not use the default dev secret.');
+      }
+      if (!serviceSecret || serviceSecret === 'dev_internal_sync_token_secret') {
+        throw new Error('Production error: SERVICE_SECRET must be set and not use the default dev secret.');
+      }
+    }
+  }
+
   get port(): number {
     return Number(process.env.PORT_PROFILE || 4004);
   }

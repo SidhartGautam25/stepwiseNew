@@ -7,7 +7,7 @@ import { runLint } from './commands/lint.js';
 import { runSnapshot } from './commands/snapshot.js';
 import { runCascade } from './commands/cascade.js';
 import { runPush } from './commands/push.js';
-import { runLogin, runWhoami } from './commands/login.js';
+import { runLogin, runWhoami, runEnvList, runEnvUse } from './commands/login.js';
 import {
   runRemoteRegister,
   runRemoteSync,
@@ -104,7 +104,8 @@ program
 program
   .command('login')
   .description('Authenticate CLI with the Handrail API Gateway')
-  .option('--api-url <url>', 'API Gateway base URL', 'http://localhost:4000')
+  .option('--env <profile>', 'Environment profile name (e.g. dev, prod)', 'dev')
+  .option('--api-url <url>', 'API Gateway base URL')
   .option('-e, --email <email>', 'Admin email')
   .option('-p, --password <password>', 'Admin password')
   .option('-t, --token <token>', 'Direct Bearer JWT token')
@@ -116,8 +117,27 @@ program
 program
   .command('whoami')
   .description('Show current authenticated CLI session and API target')
-  .action(async () => {
-    await runWhoami();
+  .option('--env <profile>', 'Environment profile to inspect')
+  .action(async (options) => {
+    await runWhoami(options);
+  });
+
+const envCmd = program
+  .command('env')
+  .description('Manage dev/prod CLI environment profiles');
+
+envCmd
+  .command('list')
+  .description('List configured CLI environment profiles')
+  .action(() => {
+    runEnvList();
+  });
+
+envCmd
+  .command('use <profile>')
+  .description('Switch active default CLI profile (e.g. dev or prod)')
+  .action((profile) => {
+    runEnvUse(profile);
   });
 
 const remoteCmd = program
@@ -127,9 +147,11 @@ const remoteCmd = program
 remoteCmd
   .command('register')
   .description('Register workspace language repositories with catalog-service')
+  .option('--env <profile>', 'Target CLI profile (dev or prod)')
   .option('--access <type>', 'Catalog access (public or private)')
   .option('--installation-id <id>', 'GitHub App installation ID')
   .option('--update', 'Update repo mappings if workshop is already registered')
+  .option('-y, --yes', 'Skip interactive confirmation when targeting production')
   .action(async (options) => {
     await runRemoteRegister(options);
   });
@@ -137,12 +159,14 @@ remoteCmd
 remoteCmd
   .command('sync')
   .description('Trigger catalog ingest sync and poll until complete')
+  .option('--env <profile>', 'Target CLI profile (dev or prod)')
   .option('-l, --lang <lang>', 'Sync only one language track')
   .option('-f, --force', 'Force re-ingest even when commit SHAs match')
   .option('--no-wait', 'Return immediately after enqueuing sync job')
   .option('--timeout-seconds <sec>', 'Polling timeout in seconds', '90')
   .action(async (options) => {
     await runRemoteSync({
+      env: options.env,
       lang: options.lang,
       force: options.force,
       wait: options.wait,
@@ -153,15 +177,18 @@ remoteCmd
 remoteCmd
   .command('status')
   .description('Inspect remote versions, lint status, and recent ingest runs')
-  .action(async () => {
-    await runRemoteStatus();
+  .option('--env <profile>', 'Target CLI profile (dev or prod)')
+  .action(async (options) => {
+    await runRemoteStatus(options);
   });
 
 remoteCmd
   .command('publish <semver>')
   .description('Promote the current verified draft to an immutable SemVer release')
+  .option('--env <profile>', 'Target CLI profile (dev or prod)')
   .option('-n, --notes <markdown>', 'Release notes markdown')
   .option('--version-id <id>', 'Explicit draft version ID')
+  .option('-y, --yes', 'Skip interactive confirmation when targeting production')
   .action(async (semver, options) => {
     await runRemotePublish(semver, options);
   });
@@ -169,7 +196,9 @@ remoteCmd
 remoteCmd
   .command('deprecate <semver>')
   .description('Deprecate a published workshop version')
+  .option('--env <profile>', 'Target CLI profile (dev or prod)')
   .option('-r, --reason <text>', 'Deprecation reason')
+  .option('-y, --yes', 'Skip interactive confirmation when targeting production')
   .action(async (semver, options) => {
     await runRemoteDeprecate(semver, options);
   });

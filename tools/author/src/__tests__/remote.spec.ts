@@ -100,21 +100,35 @@ describe('Author CLI Remote & Login Commands', () => {
     }) as any;
 
     await runLogin({
+      env: 'dev',
       apiUrl: 'http://127.0.0.1:4000',
       email: 'admin@handrail.dev',
       password: 'secret',
       org: 'my-org',
     });
 
-    const saved = loadCliConfig();
+    const saved = loadCliConfig('dev');
     expect(saved.token).toBe('jwt-admin-token-123');
     expect(saved.org).toBe('my-org');
+    expect(saved.isProd).toBe(false);
+
+    // Also store an isolated prod profile without clobbering dev
+    await runLogin({
+      env: 'prod',
+      apiUrl: 'https://api.example.in',
+      token: 'jwt-prod-token-999',
+      org: 'my-org',
+    });
+    const prodCfg = loadCliConfig('prod');
+    expect(prodCfg.isProd).toBe(true);
+    expect(prodCfg.apiUrl).toBe('https://api.example.in');
+    expect(loadCliConfig('dev').token).toBe('jwt-admin-token-123');
 
     process.chdir(tmpRoot);
     runNewWorkshop('build-your-own-dns', { languages: 'go,python', git: false });
     process.chdir(path.join(tmpRoot, 'build-your-own-dns'));
 
-    await runRemoteRegister();
+    await runRemoteRegister({ env: 'dev' });
     const regCall = calls.find((c) => c.url.endsWith('/v1/admin/workshops'));
     expect(regCall?.auth).toBe('Bearer jwt-admin-token-123');
     expect(regCall?.body.languageRepos).toEqual([
@@ -122,8 +136,8 @@ describe('Author CLI Remote & Login Commands', () => {
       { language: 'python', repoFullName: 'my-org/build-your-own-dns-python', isPrimary: false },
     ]);
 
-    await runRemoteSync({ force: true });
-    await runRemotePublish('1.0.0', { notes: 'Initial launch' });
+    await runRemoteSync({ env: 'dev', force: true });
+    await runRemotePublish('1.0.0', { env: 'dev', notes: 'Initial launch' });
 
     const pubCall = calls.find((c) => c.url.includes('/publish'));
     expect(pubCall?.body).toEqual({ version: '1.0.0', releaseNotes: 'Initial launch' });

@@ -307,14 +307,7 @@ export class PaymentService {
    */
   async getUserPaymentHistory(userId: string): Promise<PaymentHistoryItemDto[]> {
     const orders = await this.prisma.paymentOrder.findMany({
-      where: {
-        OR: [
-          { userId },
-          ...(userId !== '11111111-2222-3333-4444-555555555555'
-            ? [{ userId: '11111111-2222-3333-4444-555555555555' }]
-            : []),
-        ],
-      },
+      where: { userId },
       orderBy: { createdAt: 'desc' },
       include: {
         transactions: {
@@ -374,12 +367,9 @@ export class PaymentService {
   ): Promise<{ purchased: boolean; hasAccess: boolean; orderId?: string; paidAt?: string }> {
     const paidOrder = await this.prisma.paymentOrder.findFirst({
       where: {
+        userId,
         workshopSlug,
         status: 'PAID',
-        OR: [
-          { userId },
-          ...(userId !== '11111111-2222-3333-4444-555555555555' ? [{ userId: '11111111-2222-3333-4444-555555555555' }] : []),
-        ],
       },
       orderBy: { updatedAt: 'desc' },
     });
@@ -402,11 +392,8 @@ export class PaymentService {
   async getUserPaidWorkshops(userId: string): Promise<string[]> {
     const paidOrders = await this.prisma.paymentOrder.findMany({
       where: {
+        userId,
         status: 'PAID',
-        OR: [
-          { userId },
-          ...(userId !== '11111111-2222-3333-4444-555555555555' ? [{ userId: '11111111-2222-3333-4444-555555555555' }] : []),
-        ],
       },
       select: { workshopSlug: true },
     });
