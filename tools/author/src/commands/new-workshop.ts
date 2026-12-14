@@ -11,6 +11,7 @@ import {
   type WorkspaceRepoEntry,
 } from '../utils/workspace.js';
 import { initGitRepoMain, isGitAvailable } from '../utils/git.js';
+import { loadCliConfig } from '../utils/config.js';
 
 export interface NewWorkshopOptions {
   targetDir?: string;
@@ -109,7 +110,7 @@ export function runNewWorkshop(slug: string, options: NewWorkshopOptions): void 
     process.exit(1);
   }
 
-  const org = options.org || 'handrail-courses';
+  const org = options.org || loadCliConfig().org || 'handrail-courses';
   const access: 'free' | 'paid' = options.access === 'paid' ? 'paid' : 'free';
   const initGit = options.git !== false && isGitAvailable();
 
