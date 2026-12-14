@@ -52,6 +52,20 @@ export class ContentSourceFactory {
         path.resolve(process.cwd(), repoFullName),
       ];
 
+      // Also check one level deep inside configuredBase (e.g. D:\workshops\<slug>\<slug>-<lang>)
+      if (fs.existsSync(configuredBase)) {
+        try {
+          for (const entry of fs.readdirSync(configuredBase, { withFileTypes: true })) {
+            if (entry.isDirectory()) {
+              candidatePaths.push(path.join(configuredBase, entry.name, repoBaseName));
+              candidatePaths.push(path.join(configuredBase, entry.name, `${repoBaseName}.git`));
+            }
+          }
+        } catch {
+          // Ignore directory read errors
+        }
+      }
+
       for (const p of candidatePaths) {
         if (fs.existsSync(p) && (fs.existsSync(path.join(p, '.git')) || fs.existsSync(path.join(p, 'HEAD')))) {
           return new LocalGitSource(p);

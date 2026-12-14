@@ -116,6 +116,52 @@ describe('AdminService', () => {
     ).rejects.toThrow('Cannot publish draft with 2 lint error(s)');
   });
 
+  it('rejects publishing when draft has content-core errorCount lint errors', async () => {
+    mockPrisma.workshop.findUnique.mockResolvedValue({
+      id: 'w1',
+      slug: 'test-ws',
+      versions: [
+        {
+          id: 'v-draft',
+          version: 'draft',
+          kind: 'draft',
+          lintReportJson: { valid: false, errorCount: 3, warningCount: 0, diagnostics: [] },
+        },
+      ],
+    });
+
+    await expect(
+      service.publishVersion('test-ws', 'v-draft', { version: '1.0.0' }),
+    ).rejects.toThrow('Cannot publish draft with 3 lint error(s)');
+  });
+
+  it('registers multi-repo workshop with languageRepos', async () => {
+    mockPrisma.workshop.findUnique.mockResolvedValue(null);
+    mockPrisma.workshop.create.mockResolvedValue({
+      id: 'w2',
+      slug: 'build-your-own-dns',
+      repoFullName: 'org/build-your-own-dns-go',
+      languageRepos: [
+        { language: 'go', repoFullName: 'org/build-your-own-dns-go', isPrimary: true },
+        { language: 'python', repoFullName: 'org/build-your-own-dns-python', isPrimary: false },
+      ],
+    });
+
+    const res = await service.registerWorkshop({
+      slug: 'build-your-own-dns',
+      languageRepos: [
+        { language: 'go', repoFullName: 'org/build-your-own-dns-go', isPrimary: true },
+        { language: 'python', repoFullName: 'org/build-your-own-dns-python', isPrimary: false },
+      ],
+    });
+
+    expect(res.languageRepos).toHaveLength(2);
+    expect(mockQueue.enqueue).toHaveBeenCalledWith({
+      workshopSlug: 'build-your-own-dns',
+      trigger: 'manual',
+    });
+  });
+
   it('enforces SemVer monotonicity against existing published versions', async () => {
     mockPrisma.workshop.findUnique.mockResolvedValue({
       id: 'w1',

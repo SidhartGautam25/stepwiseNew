@@ -22,36 +22,95 @@ export class IngestService {
   ) {}
 
   async processJob(job: IngestJob): Promise<{ success: boolean; versionId?: string; error?: string }> {
-    const { workshopSlug, trigger, force } = job;
-    this.logger.log(`Starting ingest job for [${workshopSlug}] (trigger: ${trigger})`);
-
+    const { workshopSlug } = job;
     const workshop = await this.prisma.workshop.findUnique({
       where: { slug: workshopSlug },
+      include: { languageRepos: true },
     });
 
     if (!workshop) {
       throw new Error(`Workshop with slug "${workshopSlug}" not registered`);
     }
 
+    const langRepos: any[] = Array.isArray((workshop as any).languageRepos)
+      ? [...(workshop as any).languageRepos]
+      : [];
+
+    // If workshop uses multi-repo mode and no single language/repo was targeted, sync all language repos (primary first)
+    if (langRepos.length > 0 && !job.language && !job.repoFullName) {
+      langRepos.sort((a, b) => Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary)));
+      let lastVersionId: string | undefined;
+      const errors: string[] = [];
+
+      for (const lr of langRepos) {
+        const res = await this.processRepoIngest(workshop, {
+          ...job,
+          language: lr.language,
+          repoFullName: lr.repoFullName,
+          installationId: lr.installationId ?? job.installationId,
+        }, lr);
+
+        if (res.versionId) {
+          lastVersionId = res.versionId;
+        }
+        if (!res.success && res.error) {
+          errors.push(`[${lr.language}] ${res.error}`);
+        }
+      }
+
+      if (errors.length > 0) {
+        return { success: false, versionId: lastVersionId, error: errors.join('; ') };
+      }
+      return { success: true, versionId: lastVersionId };
+    }
+
+    const matchedLangRepo =
+      langRepos.find(
+        (lr) =>
+          (job.repoFullName && lr.repoFullName === job.repoFullName) ||
+          (job.language && lr.language === job.language),
+      ) || (langRepos.length === 1 ? langRepos[0] : undefined);
+
+    return this.processRepoIngest(workshop, job, matchedLangRepo);
+  }
+
+  private async processRepoIngest(
+    workshop: any,
+    job: IngestJob,
+    matchedLangRepo?: any,
+  ): Promise<{ success: boolean; versionId?: string; error?: string }> {
+    const { workshopSlug, trigger, force } = job;
+    const targetRepoFullName = matchedLangRepo?.repoFullName || job.repoFullName || workshop.repoFullName;
+    const targetInstallationId = matchedLangRepo?.installationId ?? job.installationId ?? workshop.installationId;
+    const targetLanguage: string | undefined = matchedLangRepo?.language || job.language;
+    const isMultiRepo = Boolean(matchedLangRepo);
+
+    if (!targetRepoFullName) {
+      throw new Error(`Workshop "${workshopSlug}" has no repository configured`);
+    }
+
+    this.logger.log(
+      `Starting ingest job for [${workshopSlug}]${targetLanguage ? ` (${targetLanguage})` : ''} (repo: ${targetRepoFullName}, trigger: ${trigger})`,
+    );
+
     const ingestRun = await this.prisma.ingestRun.create({
       data: {
         workshopId: workshop.id,
+        language: targetLanguage ?? null,
+        repoFullName: targetRepoFullName,
         trigger: trigger as any,
         status: 'running',
       },
     });
 
     try {
-      const source = this.contentSourceFactory.create(
-        workshop.repoFullName,
-        workshop.installationId,
-      );
+      const source = this.contentSourceFactory.create(targetRepoFullName, targetInstallationId);
 
       // 1. Resolve branch tips
       const tips = await source.listBranchTips();
       const mainSha = tips.get('main');
       if (!mainSha) {
-        throw new Error(`Repository ${workshop.repoFullName} is missing "main" branch`);
+        throw new Error(`Repository ${targetRepoFullName} is missing "main" branch`);
       }
 
       await this.prisma.ingestRun.update({
@@ -59,39 +118,62 @@ export class IngestService {
         data: { mainSha },
       });
 
-      // 2. Idempotency check: see if current draft already matches all SHAs
+      // 2. Idempotency check
       const existingDraft = await this.prisma.workshopVersion.findFirst({
         where: { workshopId: workshop.id, kind: 'draft' },
-        include: { chapters: true },
+        include: { chapters: true, artifacts: true },
       });
 
-      if (existingDraft && !force) {
-        const isMainIdentical = existingDraft.mainSha === mainSha;
-        const chaptersList = existingDraft.chapters || [];
-        let areChaptersIdentical = true;
+      const isPrimaryTrack = !isMultiRepo || Boolean(matchedLangRepo?.isPrimary) || !existingDraft;
 
-        for (const [branch, sha] of tips.entries()) {
-          if (branch.startsWith('chapter/')) {
-            const chMatch = chaptersList.find((c) => c.branch === branch);
-            if (!chMatch || chMatch.commitSha !== sha) {
-              areChaptersIdentical = false;
-              break;
+      if (existingDraft && !force) {
+        if (isMultiRepo && !matchedLangRepo?.isPrimary) {
+          const hasStarterArtifact = (existingDraft as any).artifacts?.some(
+            (a: any) => a.kind === 'starter_zip' && a.language === targetLanguage,
+          );
+          if (matchedLangRepo?.lastMainSha === mainSha && hasStarterArtifact) {
+            this.logger.log(
+              `Language repo [${workshopSlug}/${targetLanguage}] already up to date at ${mainSha}. Reusing draft ${existingDraft.id}`,
+            );
+            await this.prisma.ingestRun.update({
+              where: { id: ingestRun.id },
+              data: {
+                status: 'completed',
+                logExcerpt: `Idempotent: ${targetLanguage} repo already matches mainSha ${mainSha}.`,
+              },
+            });
+            return { success: true, versionId: existingDraft.id };
+          }
+        } else {
+          const isMainIdentical = isMultiRepo
+            ? matchedLangRepo?.lastMainSha === mainSha && existingDraft.mainSha === mainSha
+            : existingDraft.mainSha === mainSha;
+          const chaptersList = existingDraft.chapters || [];
+          let areChaptersIdentical = true;
+
+          for (const [branch, sha] of tips.entries()) {
+            if (branch.startsWith('chapter/')) {
+              const chMatch = chaptersList.find((c: any) => c.branch === branch);
+              if (!chMatch || chMatch.commitSha !== sha) {
+                areChaptersIdentical = false;
+                break;
+              }
             }
           }
-        }
 
-        if (isMainIdentical && areChaptersIdentical && chaptersList.length > 0) {
-          this.logger.log(
-            `Draft for [${workshopSlug}] already up to date with branch tips. Reusing draft ${existingDraft.id}`,
-          );
-          await this.prisma.ingestRun.update({
-            where: { id: ingestRun.id },
-            data: {
-              status: 'completed',
-              logExcerpt: 'Idempotent: draft already matches current branch tips.',
-            },
-          });
-          return { success: true, versionId: existingDraft.id };
+          if (isMainIdentical && areChaptersIdentical && chaptersList.length > 0) {
+            this.logger.log(
+              `Draft for [${workshopSlug}] already up to date with branch tips. Reusing draft ${existingDraft.id}`,
+            );
+            await this.prisma.ingestRun.update({
+              where: { id: ingestRun.id },
+              data: {
+                status: 'completed',
+                logExcerpt: 'Idempotent: draft already matches current branch tips.',
+              },
+            });
+            return { success: true, versionId: existingDraft.id };
+          }
         }
       }
 
@@ -119,6 +201,7 @@ export class IngestService {
       const lintReport = lintWorkshop({
         mainTree,
         chapterTrees,
+        availableBranches: Array.from(tips.keys()),
       });
       const hasErrors = !lintReport.valid || lintReport.errorCount > 0;
 
@@ -126,7 +209,6 @@ export class IngestService {
         const excerpt = JSON.stringify(lintReport.diagnostics, null, 2);
         this.logger.error(`Snapshot lint failed for [${workshopSlug}] with ${lintReport.errorCount} errors`);
 
-        // Record failed draft version with lint report
         await this.prisma.$transaction(async (tx) => {
           let draft = await tx.workshopVersion.findFirst({
             where: { workshopId: workshop.id, kind: 'draft' },
@@ -142,7 +224,7 @@ export class IngestService {
                 lintReportJson: lintReport as any,
               },
             });
-          } else {
+          } else if (isPrimaryTrack) {
             await tx.workshopVersion.update({
               where: { id: draft.id },
               data: {
@@ -178,8 +260,11 @@ export class IngestService {
         size: number;
       }> = [];
 
-      // Starters (one per language)
-      for (const lang of snapshot.workshop.languages) {
+      const starterLanguages = isMultiRepo && targetLanguage
+        ? [targetLanguage]
+        : snapshot.workshop.languages;
+
+      for (const lang of starterLanguages) {
         const starterZip = this.packaging.packageStarter(mainTree, lang);
         const storageKey = `workshops/${workshop.slug}/draft/starters/${lang}.zip`;
         const res = await this.storage.putObject(storageKey, starterZip, 'application/zip');
@@ -192,22 +277,23 @@ export class IngestService {
         });
       }
 
-      // Test bundles (one per chapter)
-      for (const chapter of snapshot.chapters) {
-        const chTree = chapterTrees.get(chapter.branch);
-        if (!chTree) {
-          throw new Error(`Tree not found for branch ${chapter.branch}`);
+      if (isPrimaryTrack) {
+        for (const chapter of snapshot.chapters) {
+          const chTree = chapterTrees.get(chapter.branch);
+          if (!chTree) {
+            throw new Error(`Tree not found for branch ${chapter.branch}`);
+          }
+          const testTar = this.packaging.packageTestBundle(chTree, chapter);
+          const storageKey = `workshops/${workshop.slug}/draft/chapters/${chapter.id}/tests.tar.gz`;
+          const res = await this.storage.putObject(storageKey, testTar, 'application/gzip');
+          artifactDescriptors.push({
+            kind: 'test_bundle',
+            chapterKey: chapter.id,
+            storageKey: res.key,
+            sha256: res.sha256,
+            size: res.size,
+          });
         }
-        const testTar = this.packaging.packageTestBundle(chTree, chapter);
-        const storageKey = `workshops/${workshop.slug}/draft/chapters/${chapter.id}/tests.tar.gz`;
-        const res = await this.storage.putObject(storageKey, testTar, 'application/gzip');
-        artifactDescriptors.push({
-          kind: 'test_bundle',
-          chapterKey: chapter.id,
-          storageKey: res.key,
-          sha256: res.sha256,
-          size: res.size,
-        });
       }
 
       // 6. Transactional Database update
@@ -226,9 +312,19 @@ export class IngestService {
               lintReportJson: lintReport as any,
             },
           });
-        } else {
-          // Clean up old artifacts & chapters for clean rewrite
-          await tx.artifact.deleteMany({ where: { versionId: draft.id } });
+        } else if (isPrimaryTrack) {
+          if (isMultiRepo && targetLanguage) {
+            // Preserve sibling languages' starter_zip artifacts
+            await tx.artifact.deleteMany({
+              where: {
+                versionId: draft.id,
+                OR: [{ kind: 'test_bundle' }, { language: targetLanguage }, { language: null }],
+              },
+            });
+          } else {
+            await tx.artifact.deleteMany({ where: { versionId: draft.id } });
+          }
+
           await tx.chapter.deleteMany({ where: { versionId: draft.id } });
           await tx.workshopOverview.deleteMany({ where: { versionId: draft.id } });
 
@@ -239,113 +335,118 @@ export class IngestService {
               lintReportJson: lintReport as any,
             },
           });
-        }
-
-        // Create WorkshopOverview
-        await tx.workshopOverview.create({
-          data: {
-            versionId: draft.id,
-            sectionsJson: snapshot.overview as any,
-          },
-        });
-
-        // Create Chapters, Steps, Content & Intros
-        const chapterIdMap = new Map<string, string>();
-
-        for (const ch of snapshot.chapters) {
-          const manifest = {
-            chapterId: ch.id,
-            order: ch.order,
-            steps: ch.steps.map((s) => ({
-              stepKey: s.id,
-              tests: s.tests.map((testId) => ({
-                id: testId,
-                description: ch.tests[testId]?.description || '',
-                hidden: Boolean(ch.tests[testId]?.hidden),
-              })),
-            })),
-          };
-
-          const createdChapter = await tx.chapter.create({
-            data: {
+        } else if (targetLanguage) {
+          // Non-primary language track: replace only this language's starter_zip
+          await tx.artifact.deleteMany({
+            where: {
               versionId: draft.id,
-              orderNo: ch.order,
-              chapterKey: ch.id,
-              title: ch.title,
-              summary: ch.summary,
-              estMinutes: ch.estMinutes,
-              branch: ch.branch,
-              commitSha: ch.commitSha,
-              manifestJson: manifest as any,
+              kind: 'starter_zip',
+              language: targetLanguage,
             },
           });
-          chapterIdMap.set(ch.id, createdChapter.id);
+        }
 
-          // Chapter Intros
-          for (const level of ['beginner', 'intermediate', 'expert'] as const) {
-            const introMd = ch.intro[level];
-            if (introMd) {
-              await tx.chapterIntro.create({
-                data: {
-                  chapterId: createdChapter.id,
-                  level,
-                  md: introMd,
-                },
-              });
-            }
-          }
+        const chapterIdMap = new Map<string, string>();
 
-          // Steps
-          for (const step of ch.steps) {
-            const createdStep = await tx.step.create({
+        if (isPrimaryTrack) {
+          await tx.workshopOverview.create({
+            data: {
+              versionId: draft.id,
+              sectionsJson: snapshot.overview as any,
+            },
+          });
+
+          for (const ch of snapshot.chapters) {
+            const manifest = {
+              chapterId: ch.id,
+              order: ch.order,
+              steps: ch.steps.map((s) => ({
+                stepKey: s.id,
+                tests: s.tests.map((testId) => ({
+                  id: testId,
+                  description: ch.tests[testId]?.description || '',
+                  hidden: Boolean(ch.tests[testId]?.hidden),
+                })),
+              })),
+            };
+
+            const createdChapter = await tx.chapter.create({
               data: {
-                chapterId: createdChapter.id,
-                orderInChapter: step.order,
-                stepKey: step.id,
-                title: step.title,
+                versionId: draft.id,
+                orderNo: ch.order,
+                chapterKey: ch.id,
+                title: ch.title,
+                summary: ch.summary,
+                estMinutes: ch.estMinutes,
+                branch: ch.branch,
+                commitSha: ch.commitSha,
+                manifestJson: manifest as any,
               },
             });
+            chapterIdMap.set(ch.id, createdChapter.id);
 
-            // Step Contents
             for (const level of ['beginner', 'intermediate', 'expert'] as const) {
-              const content = step.content[level];
-              if (content) {
-                if (content.task) {
-                  await tx.stepContent.create({
-                    data: {
-                      stepId: createdStep.id,
-                      kind: 'task',
-                      level,
-                      md: content.task,
-                    },
-                  });
-                }
-                if (content.theory) {
-                  await tx.stepContent.create({
-                    data: {
-                      stepId: createdStep.id,
-                      kind: 'theory',
-                      level,
-                      md: content.theory,
-                    },
-                  });
-                }
-                if (content.hints) {
-                  await tx.stepContent.create({
-                    data: {
-                      stepId: createdStep.id,
-                      kind: 'hint',
-                      level,
-                      md: content.hints,
-                    },
-                  });
+              const introMd = ch.intro[level];
+              if (introMd) {
+                await tx.chapterIntro.create({
+                  data: {
+                    chapterId: createdChapter.id,
+                    level,
+                    md: introMd,
+                  },
+                });
+              }
+            }
+
+            for (const step of ch.steps) {
+              const createdStep = await tx.step.create({
+                data: {
+                  chapterId: createdChapter.id,
+                  orderInChapter: step.order,
+                  stepKey: step.id,
+                  title: step.title,
+                },
+              });
+
+              for (const level of ['beginner', 'intermediate', 'expert'] as const) {
+                const content = step.content[level];
+                if (content) {
+                  if (content.task) {
+                    await tx.stepContent.create({
+                      data: {
+                        stepId: createdStep.id,
+                        kind: 'task',
+                        level,
+                        md: content.task,
+                      },
+                    });
+                  }
+                  if (content.theory) {
+                    await tx.stepContent.create({
+                      data: {
+                        stepId: createdStep.id,
+                        kind: 'theory',
+                        level,
+                        md: content.theory,
+                      },
+                    });
+                  }
+                  if (content.hints) {
+                    await tx.stepContent.create({
+                      data: {
+                        stepId: createdStep.id,
+                        kind: 'hint',
+                        level,
+                        md: content.hints,
+                      },
+                    });
+                  }
                 }
               }
             }
           }
         }
 
-        // Create Artifacts
         for (const desc of artifactDescriptors) {
           const chId = desc.chapterKey ? chapterIdMap.get(desc.chapterKey) : undefined;
           await tx.artifact.create({
@@ -361,18 +462,29 @@ export class IngestService {
           });
         }
 
+        if (matchedLangRepo && (tx as any).workshopLanguageRepo) {
+          await (tx as any).workshopLanguageRepo.update({
+            where: { id: matchedLangRepo.id },
+            data: { lastMainSha: mainSha },
+          });
+        }
+
         await tx.ingestRun.update({
           where: { id: ingestRun.id },
           data: {
             status: 'completed',
-            logExcerpt: `Ingest completed successfully. ${snapshot.chapters.length} chapters, ${artifactDescriptors.length} artifacts generated.`,
+            logExcerpt: isPrimaryTrack
+              ? `Ingest completed successfully. ${snapshot.chapters.length} chapters, ${artifactDescriptors.length} artifacts generated.`
+              : `Language track [${targetLanguage}] synced cleanly (${artifactDescriptors.length} starter artifact).`,
           },
         });
 
         return draft.id;
       });
 
-      this.logger.log(`Ingest job for [${workshopSlug}] completed successfully: draft version ${versionId}`);
+      this.logger.log(
+        `Ingest job for [${workshopSlug}]${targetLanguage ? ` (${targetLanguage})` : ''} completed: draft ${versionId}`,
+      );
       return { success: true, versionId };
     } catch (err: any) {
       this.logger.error(`Ingest job failed for [${workshopSlug}]: ${err.message}`, err.stack);

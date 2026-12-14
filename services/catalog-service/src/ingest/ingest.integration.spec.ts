@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { IngestService } from './ingest.service.js';
 import { PackagingService } from './packaging.service.js';
 import { ContentSourceFactory } from '../content-source/content-source.factory.js';
@@ -67,13 +69,15 @@ describe('Ingest Pipeline Integration Test (LocalGitSource + sample-workshop-rep
             (v) => v.workshopId === where.workshopId && (!where.kind || v.kind === where.kind),
           );
           if (!ver) return null;
-          if (include?.chapters) {
-            return {
-              ...ver,
-              chapters: Array.from(db.chapters.values()).filter((c) => c.versionId === ver.id),
-            };
-          }
-          return ver;
+          return {
+            ...ver,
+            ...(include?.chapters
+              ? { chapters: Array.from(db.chapters.values()).filter((c) => c.versionId === ver.id) }
+              : {}),
+            ...(include?.artifacts
+              ? { artifacts: Array.from(db.artifacts.values()).filter((a) => a.versionId === ver.id) }
+              : {}),
+          };
         },
         create: async ({ data }: any) => {
           const id = `ver-${crypto.randomUUID()}`;
@@ -130,14 +134,44 @@ describe('Ingest Pipeline Integration Test (LocalGitSource + sample-workshop-rep
         },
       },
       artifact: {
-        deleteMany: async () => {
-          db.artifacts.clear();
+        deleteMany: async ({ where }: any = {}) => {
+          if (!where) {
+            db.artifacts.clear();
+            return;
+          }
+          for (const [id, art] of db.artifacts.entries()) {
+            if (where.versionId && art.versionId !== where.versionId) continue;
+            if (where.OR) {
+              const matched = where.OR.some(
+                (cond: any) =>
+                  (cond.kind !== undefined && art.kind === cond.kind) ||
+                  (cond.language !== undefined && art.language === cond.language),
+              );
+              if (matched) db.artifacts.delete(id);
+            } else {
+              const kindOk = where.kind === undefined || art.kind === where.kind;
+              const langOk = where.language === undefined || art.language === where.language;
+              if (kindOk && langOk) db.artifacts.delete(id);
+            }
+          }
         },
         create: async ({ data }: any) => {
           const id = `art-${crypto.randomUUID()}`;
           const art = { id, ...data };
           db.artifacts.set(id, art);
           return art;
+        },
+      },
+      workshopLanguageRepo: {
+        update: async ({ where, data }: any) => {
+          for (const ws of db.workshops.values()) {
+            const match = (ws.languageRepos || []).find((r: any) => r.id === where.id);
+            if (match) {
+              Object.assign(match, data);
+              return match;
+            }
+          }
+          return null;
         },
       },
       ingestRun: {
@@ -243,4 +277,109 @@ describe('Ingest Pipeline Integration Test (LocalGitSource + sample-workshop-rep
     expect(runs[1].status).toBe('completed');
     expect(runs[1].logExcerpt).toContain('Idempotent');
   });
+
+  it('ingests multi-repo external language repos into unified WorkshopVersion without clobbering sibling starters', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-multirepo-'));
+
+    const initSingleLangRepo = (lang: string, starterFile: string, starterBody: string) => {
+      const dir = path.join(tmpRoot, `build-your-own-dns-${lang}`);
+      fs.mkdirSync(path.join(dir, 'starter', '.github', 'workflows'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'workshop.yaml'),
+        `slug: build-your-own-dns\ntitle: Build your own DNS\nsummary: Build a DNS server\ndifficulty: intermediate\nestimated_hours: 8\naccess: free\nlanguage: ${lang}\nrepo_layout: single-language\nlanguages: [go, python]\nprerequisites: [Sockets]\nchapters: [bind-port]\n`,
+      );
+      fs.writeFileSync(
+        path.join(dir, 'overview.md'),
+        `## What we build\nDNS\n\n## What you will learn\nUDP\n\n## Prerequisites\n${lang}\n\n## Limitations and scope\nNone\n\n## How this workshop works\nGit push\n`,
+      );
+      fs.writeFileSync(
+        path.join(dir, 'starter', 'handrail.yaml'),
+        `build: ["echo", "build"]\nrun:\n  default: ["echo", "run"]\n`,
+      );
+      fs.writeFileSync(
+        path.join(dir, 'starter', '.github', 'workflows', 'verify.yml'),
+        `name: Verify\non: [push]\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n`,
+      );
+      fs.writeFileSync(path.join(dir, 'starter', starterFile), starterBody);
+
+      execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+      execFileSync(
+        'git',
+        ['-c', 'user.name=Test', '-c', 'user.email=test@handrail.dev', 'commit', '-m', 'init main'],
+        { cwd: dir, stdio: 'ignore' },
+      );
+
+      execFileSync('git', ['checkout', '-b', 'chapter/bind-port'], { cwd: dir, stdio: 'ignore' });
+      fs.mkdirSync(path.join(dir, 'handrail', 'content'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'handrail', 'tests', 't1'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'solution'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'handrail', 'chapter.yaml'),
+        `id: bind-port\ntitle: Bind Port\nsummary: Bind UDP\nest_minutes: 30\nsteps:\n  - id: s1\n    title: Step 1\n    tests: [t1]\n`,
+      );
+      fs.writeFileSync(
+        path.join(dir, 'handrail', 'tests', 't1', 'test.yaml'),
+        `id: t1\ndescription: Test 1\nhidden: false\ntimeout_seconds: 30\n`,
+      );
+      const md = `# Bind Port\nIntro\n\n## Step 1 {#s1}\n### Task\nDo it\n### Theory\nWhy\n`;
+      fs.writeFileSync(path.join(dir, 'handrail', 'content', 'beginner.md'), md);
+      fs.writeFileSync(path.join(dir, 'handrail', 'content', 'intermediate.md'), md);
+      fs.writeFileSync(path.join(dir, 'handrail', 'content', 'expert.md'), md);
+      fs.writeFileSync(path.join(dir, 'solution', starterFile), `${starterBody}\n// sol`);
+
+      execFileSync('git', ['add', '-A'], { cwd: dir, stdio: 'ignore' });
+      execFileSync(
+        'git',
+        ['-c', 'user.name=Test', '-c', 'user.email=test@handrail.dev', 'commit', '-m', 'add ch1'],
+        { cwd: dir, stdio: 'ignore' },
+      );
+      return dir;
+    };
+
+    try {
+      const goDir = initSingleLangRepo('go', 'main.go', 'package main');
+      const pyDir = initSingleLangRepo('python', 'server.py', 'print("hi")');
+
+      db.workshops.set('build-your-own-dns', {
+        id: 'ws-dns-1',
+        slug: 'build-your-own-dns',
+        repoFullName: goDir,
+        access: 'public',
+        status: 'active',
+        latestPublishedId: null,
+        languageRepos: [
+          { id: 'lr-go', language: 'go', repoFullName: goDir, isPrimary: true, lastMainSha: null },
+          { id: 'lr-py', language: 'python', repoFullName: pyDir, isPrimary: false, lastMainSha: null },
+        ],
+      });
+
+      const res = await ingestService.processJob({
+        workshopSlug: 'build-your-own-dns',
+        trigger: 'manual',
+      });
+
+      expect(res.success).toBe(true);
+      const arts = Array.from(db.artifacts.values());
+      const starterLangs = arts.filter((a) => a.kind === 'starter_zip').map((a) => a.language);
+      expect(starterLangs).toContain('go');
+      expect(starterLangs).toContain('python');
+      expect(arts.filter((a) => a.kind === 'test_bundle')).toHaveLength(1);
+
+      // Now push an update to python only -> go.zip and chapters must remain intact
+      const pyRes = await ingestService.processJob({
+        workshopSlug: 'build-your-own-dns',
+        language: 'python',
+        repoFullName: pyDir,
+        trigger: 'webhook',
+        force: true,
+      });
+      expect(pyRes.success).toBe(true);
+      const artsAfter = Array.from(db.artifacts.values());
+      expect(artsAfter.filter((a) => a.kind === 'starter_zip').map((a) => a.language).sort()).toEqual(['go', 'python']);
+      expect(db.chapters.size).toBe(1);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

@@ -11,11 +11,19 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '@app/auth';
 import type { AuthenticatedUser } from '@app/contracts';
 import { AdminService } from './admin.service.js';
 
+class LanguageRepoDto {
+  language!: string;
+  repoFullName!: string;
+  installationId?: string;
+  isPrimary?: boolean;
+}
+
 class RegisterWorkshopDto {
   slug!: string;
-  repoFullName!: string;
+  repoFullName?: string;
   access?: string;
   installationId?: string;
+  languageRepos?: LanguageRepoDto[];
 }
 
 class PublishVersionDto {
@@ -44,8 +52,18 @@ export class AdminController {
       repoFullName: body.repoFullName,
       access: body.access,
       installationId: body.installationId,
+      languageRepos: body.languageRepos,
       actor: user?.id || 'admin',
     });
+  }
+
+  @Post(':slug/repos')
+  async upsertLanguageRepo(
+    @Param('slug') slug: string,
+    @Body() body: LanguageRepoDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.adminService.upsertLanguageRepo(slug, body, user?.id || 'admin');
   }
 
   @Get()
@@ -56,10 +74,18 @@ export class AdminController {
   @Post(':slug/sync')
   async triggerSync(
     @Param('slug') slug: string,
-    @Body() body: { force?: boolean },
+    @Body() body: { force?: boolean; language?: string },
     @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.adminService.triggerSync(slug, body?.force, user?.id || 'admin');
+    return this.adminService.triggerSync(slug, body?.force, user?.id || 'admin', body?.language);
+  }
+
+  @Get(':slug/ingest-runs')
+  async listIngestRuns(
+    @Param('slug') slug: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.adminService.listIngestRuns(slug, limit ? Number(limit) : undefined);
   }
 
   @Get(':slug/versions')

@@ -18,6 +18,9 @@ describe('GitHubWebhookController', () => {
       workshop: {
         findFirst: vi.fn(),
       },
+      workshopLanguageRepo: {
+        findUnique: vi.fn().mockResolvedValue(null),
+      },
     };
     mockQueue = {
       enqueue: vi.fn().mockResolvedValue(undefined),
@@ -75,6 +78,45 @@ describe('GitHubWebhookController', () => {
       workshopSlug: 'http-server',
       trigger: 'webhook',
       mainSha: 'a1b2c3d4e5f6',
+    });
+  });
+
+  it('resolves language-specific repo via workshopLanguageRepo and enqueues targeted ingest', async () => {
+    const body = {
+      ref: 'refs/heads/main',
+      after: 'deadbeef1234',
+      repository: { full_name: 'handrail-courses/build-your-own-dns-rust' },
+    };
+    const rawBody = Buffer.from(JSON.stringify(body));
+    const hmac = `sha256=${crypto
+      .createHmac('sha256', mockConfig.githubWebhookSecret)
+      .update(rawBody)
+      .digest('hex')}`;
+
+    mockPrisma.workshopLanguageRepo.findUnique.mockResolvedValue({
+      id: 'lr-rust',
+      language: 'rust',
+      repoFullName: 'handrail-courses/build-your-own-dns-rust',
+      installationId: 'inst-42',
+      workshop: { id: 'ws-dns', slug: 'build-your-own-dns' },
+    });
+
+    const req: any = { body, rawBody };
+    const res = await controller.handleWebhook(hmac, 'delivery-lang-1', 'push', req);
+
+    expect(res).toEqual({
+      status: 'enqueued',
+      workshopSlug: 'build-your-own-dns',
+      language: 'rust',
+      ref: 'refs/heads/main',
+    });
+    expect(mockQueue.enqueue).toHaveBeenCalledWith({
+      workshopSlug: 'build-your-own-dns',
+      language: 'rust',
+      repoFullName: 'handrail-courses/build-your-own-dns-rust',
+      installationId: 'inst-42',
+      trigger: 'webhook',
+      mainSha: 'deadbeef1234',
     });
   });
 

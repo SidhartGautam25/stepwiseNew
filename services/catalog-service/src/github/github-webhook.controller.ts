@@ -102,6 +102,29 @@ export class GitHubWebhookController {
         return { status: 'ignored', reason: 'irrelevant_ref', ref };
       }
 
+      const langRepo = await (this.prisma as any).workshopLanguageRepo?.findUnique({
+        where: { repoFullName },
+        include: { workshop: true },
+      });
+
+      if (langRepo?.workshop) {
+        await this.queue.enqueue({
+          workshopSlug: langRepo.workshop.slug,
+          language: langRepo.language,
+          repoFullName,
+          installationId: langRepo.installationId ?? undefined,
+          trigger: 'webhook',
+          mainSha: isMain ? body?.after : undefined,
+        });
+
+        return {
+          status: 'enqueued',
+          workshopSlug: langRepo.workshop.slug,
+          language: langRepo.language,
+          ref,
+        };
+      }
+
       const workshop = await this.prisma.workshop.findFirst({
         where: { repoFullName },
       });

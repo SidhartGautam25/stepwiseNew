@@ -26,9 +26,15 @@ export class AdminService {
 
   async registerWorkshop(data: {
     slug: string;
-    repoFullName: string;
+    repoFullName?: string;
     access?: string;
     installationId?: string;
+    languageRepos?: Array<{
+      language: string;
+      repoFullName: string;
+      installationId?: string;
+      isPrimary?: boolean;
+    }>;
     actor?: string;
   }) {
     const existing = await this.prisma.workshop.findUnique({
@@ -38,20 +44,44 @@ export class AdminService {
       throw new ConflictException(`Workshop with slug "${data.slug}" already exists`);
     }
 
+    const langRepos = data.languageRepos || [];
+    if (!data.repoFullName && langRepos.length === 0) {
+      throw new BadRequestException('Either repoFullName or non-empty languageRepos is required');
+    }
+
+    const primaryRepo = langRepos.find((r) => r.isPrimary) || langRepos[0];
+    const effectiveRepoFullName = data.repoFullName || primaryRepo?.repoFullName || null;
+
     const workshop = await this.prisma.workshop.create({
       data: {
         slug: data.slug,
-        repoFullName: data.repoFullName,
+        repoFullName: effectiveRepoFullName,
         access: data.access || 'public',
-        installationId: data.installationId,
+        installationId: data.installationId || primaryRepo?.installationId,
+        ...(langRepos.length > 0
+          ? {
+              languageRepos: {
+                create: langRepos.map((lr, idx) => ({
+                  language: lr.language.toLowerCase(),
+                  repoFullName: lr.repoFullName,
+                  installationId: lr.installationId ?? data.installationId,
+                  isPrimary: lr.isPrimary ?? (primaryRepo ? lr === primaryRepo : idx === 0),
+                })),
+              },
+            }
+          : {}),
       },
+      include: { languageRepos: true },
     });
 
     await this.audit.log(
       data.actor || 'admin',
       'workshop.register',
       data.slug,
-      { repoFullName: data.repoFullName },
+      {
+        repoFullName: effectiveRepoFullName,
+        languages: langRepos.map((l) => l.language),
+      },
     );
 
     // Auto-enqueue initial ingest
@@ -61,6 +91,60 @@ export class AdminService {
     });
 
     return workshop;
+  }
+
+  async upsertLanguageRepo(
+    slug: string,
+    data: {
+      language: string;
+      repoFullName: string;
+      installationId?: string;
+      isPrimary?: boolean;
+    },
+    actor?: string,
+  ) {
+    const workshop = await this.prisma.workshop.findUnique({ where: { slug } });
+    if (!workshop) {
+      throw new NotFoundException(`Workshop "${slug}" not found`);
+    }
+
+    const normalizedLang = data.language.toLowerCase();
+    const record = await this.prisma.$transaction(async (tx) => {
+      if (data.isPrimary) {
+        await tx.workshopLanguageRepo.updateMany({
+          where: { workshopId: workshop.id },
+          data: { isPrimary: false },
+        });
+      }
+
+      return tx.workshopLanguageRepo.upsert({
+        where: {
+          workshopId_language: {
+            workshopId: workshop.id,
+            language: normalizedLang,
+          },
+        },
+        update: {
+          repoFullName: data.repoFullName,
+          installationId: data.installationId,
+          ...(data.isPrimary !== undefined ? { isPrimary: data.isPrimary } : {}),
+        },
+        create: {
+          workshopId: workshop.id,
+          language: normalizedLang,
+          repoFullName: data.repoFullName,
+          installationId: data.installationId,
+          isPrimary: Boolean(data.isPrimary),
+        },
+      });
+    });
+
+    await this.audit.log(actor || 'admin', 'workshop.repo.upsert', slug, {
+      language: normalizedLang,
+      repoFullName: data.repoFullName,
+    });
+
+    return record;
   }
 
   async listWorkshops() {
@@ -74,6 +158,14 @@ export class AdminService {
             publishedAt: true,
           },
         },
+        languageRepos: {
+          select: {
+            language: true,
+            repoFullName: true,
+            isPrimary: true,
+            lastMainSha: true,
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -82,6 +174,7 @@ export class AdminService {
       id: w.id,
       slug: w.slug,
       repoFullName: w.repoFullName,
+      languageRepos: (w as any).languageRepos || [],
       access: w.access,
       status: w.status,
       latestPublishedId: w.latestPublishedId,
@@ -92,7 +185,7 @@ export class AdminService {
     }));
   }
 
-  async triggerSync(slug: string, force?: boolean, actor?: string) {
+  async triggerSync(slug: string, force?: boolean, actor?: string, language?: string) {
     const workshop = await this.prisma.workshop.findUnique({ where: { slug } });
     if (!workshop) {
       throw new NotFoundException(`Workshop "${slug}" not found`);
@@ -102,11 +195,25 @@ export class AdminService {
       workshopSlug: slug,
       trigger: 'manual',
       force: Boolean(force),
+      ...(language ? { language: language.toLowerCase() } : {}),
     });
 
-    await this.audit.log(actor || 'admin', 'workshop.sync', slug, { force });
+    await this.audit.log(actor || 'admin', 'workshop.sync', slug, { force, language });
 
-    return { status: 'enqueued', workshopSlug: slug };
+    return { status: 'enqueued', workshopSlug: slug, ...(language ? { language: language.toLowerCase() } : {}) };
+  }
+
+  async listIngestRuns(slug: string, limit = 20) {
+    const workshop = await this.prisma.workshop.findUnique({ where: { slug } });
+    if (!workshop) {
+      throw new NotFoundException(`Workshop "${slug}" not found`);
+    }
+
+    return this.prisma.ingestRun.findMany({
+      where: { workshopId: workshop.id },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(limit, 50),
+    });
   }
 
   async listVersions(slug: string) {
@@ -170,11 +277,12 @@ export class AdminService {
       throw new NotFoundException(`Draft version with ID "${versionId}" not found for workshop "${slug}"`);
     }
 
-    // Check lint report
+    // Check lint report (supports both content-core `errorCount` and legacy `summary.errors`)
     const lintReport = draft.lintReportJson as any;
-    if (lintReport?.summary?.errors && lintReport.summary.errors > 0) {
+    const lintErrors = Number(lintReport?.errorCount ?? lintReport?.summary?.errors ?? 0);
+    if (lintErrors > 0) {
       throw new BadRequestException(
-        `Cannot publish draft with ${lintReport.summary.errors} lint error(s)`,
+        `Cannot publish draft with ${lintErrors} lint error(s)`,
       );
     }
 

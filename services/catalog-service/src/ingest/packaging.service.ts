@@ -8,12 +8,21 @@ export class PackagingService {
 
   /**
    * Builds deterministic starter zip for a given language from main branch tree.
+   * Supports both single-language repo root (`starter/`) and legacy multi-language layout (`starters/<lang>/`).
    * STRICT HARD CONSTRAINT:
-   * Only files under starters/<lang>/ are included.
+   * Only files under starter/ or starters/<lang>/ are included.
    * Tests, solutions, and chapter contents MUST NEVER be present.
    */
   packageStarter(mainTree: Map<string, Buffer>, language: string): Buffer {
-    const starterPrefix = `starters/${language}/`;
+    const legacyPrefix = `starters/${language}/`;
+    const singlePrefix = 'starter/';
+    const hasLegacyFiles = Array.from(mainTree.keys()).some((k) => k.startsWith(legacyPrefix));
+    const starterPrefix = hasLegacyFiles
+      ? legacyPrefix
+      : Array.from(mainTree.keys()).some((k) => k.startsWith(singlePrefix))
+      ? singlePrefix
+      : legacyPrefix;
+
     const entries: ArchiveEntry[] = [];
 
     for (const [filePath, buffer] of mainTree.entries()) {
@@ -52,7 +61,9 @@ export class PackagingService {
     }
 
     if (entries.length === 0) {
-      throw new Error(`Cannot package starter for language '${language}': no files found under ${starterPrefix}`);
+      throw new Error(
+        `Cannot package starter for language '${language}': no files found under ${legacyPrefix} or ${singlePrefix}`,
+      );
     }
 
     return buildDeterministicZip(entries);

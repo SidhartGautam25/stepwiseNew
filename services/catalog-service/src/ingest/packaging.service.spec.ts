@@ -26,6 +26,19 @@ describe('PackagingService', () => {
     expect(zipBuf.toString('hex')).toBe(zipBuf2.toString('hex'));
   });
 
+  it('packages single-language repo root starter/ layout cleanly', () => {
+    const mainTree = new Map<string, Buffer>();
+    mainTree.set('workshop.yaml', Buffer.from('slug: dns\nlanguage: rust'));
+    mainTree.set('starter/handrail.yaml', Buffer.from('build: ["cargo", "build"]\nrun:\n  default: ["./target/release/dns"]'));
+    mainTree.set('starter/Cargo.toml', Buffer.from('[package]\nname = "dns"'));
+    mainTree.set('starter/src/main.rs', Buffer.from('fn main() {}'));
+    mainTree.set('starter/tests/leak.rs', Buffer.from('should skip'));
+
+    const zipBuf = packaging.packageStarter(mainTree, 'rust');
+    expect(zipBuf).toBeInstanceOf(Buffer);
+    expect(zipBuf.length).toBeGreaterThan(0);
+  });
+
   it('throws when starter directory has no files', () => {
     const mainTree = new Map<string, Buffer>();
     mainTree.set('workshop.yaml', Buffer.from('name: test'));
