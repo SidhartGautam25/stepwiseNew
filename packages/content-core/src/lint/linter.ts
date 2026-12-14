@@ -32,6 +32,66 @@ export interface LintOptions {
   availableBranches?: string[];
 }
 
+function isSingleLanguageRepo(mainTree: Map<string, Buffer>, workshopConfig: WorkshopConfig | null): boolean {
+  if (workshopConfig?.repo_layout === 'single-language') return true;
+  if (workshopConfig?.repo_layout === 'multi-language') return false;
+  if (workshopConfig?.language) return true;
+  const hasRootStarter = Array.from(mainTree.keys()).some((k) => k.startsWith('starter/'));
+  const hasLegacyStarters = Array.from(mainTree.keys()).some((k) => k.startsWith('starters/'));
+  return hasRootStarter && !hasLegacyStarters;
+}
+
+function validateStarterFiles(
+  mainTree: Map<string, Buffer>,
+  starterBasePath: string,
+  label: string,
+  diagnostics: LintDiagnostic[],
+) {
+  const handrailPath = `${starterBasePath}/handrail.yaml`;
+  const verifyPath = `${starterBasePath}/.github/workflows/verify.yml`;
+
+  const handrailBuf = mainTree.get(handrailPath);
+  const verifyBuf = mainTree.get(verifyPath);
+
+  if (!handrailBuf) {
+    diagnostics.push({
+      ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
+      severity: 'error',
+      filePath: handrailPath,
+      message: `Starter (${label}) is missing handrail.yaml`,
+    });
+  } else {
+    try {
+      const parsed = YAML.parse(handrailBuf.toString('utf-8'));
+      const validated = StarterHandrailSchema.safeParse(parsed);
+      if (!validated.success) {
+        diagnostics.push({
+          ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
+          severity: 'error',
+          filePath: handrailPath,
+          message: `handrail.yaml invalid for starter (${label}): ${validated.error.issues[0]?.message}`,
+        });
+      }
+    } catch (err: any) {
+      diagnostics.push({
+        ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
+        severity: 'error',
+        filePath: handrailPath,
+        message: `Syntax error in ${handrailPath}: ${err.message}`,
+      });
+    }
+  }
+
+  if (!verifyBuf) {
+    diagnostics.push({
+      ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
+      severity: 'error',
+      filePath: verifyPath,
+      message: `Starter (${label}) is missing .github/workflows/verify.yml`,
+    });
+  }
+}
+
 /**
  * Lints a full workshop across main and all chapter branches
  */
@@ -118,51 +178,14 @@ export function lintWorkshop(options: LintOptions): LintReport {
     }
   }
 
-  // 3. RULE-007: Starter check for every declared workshop language on main
+  // 3. RULE-007: Starter check on main (supports single-language `starter/` and legacy `starters/<lang>/`)
   if (workshopConfig) {
-    for (const lang of workshopConfig.languages) {
-      const handrailPath = `starters/${lang}/handrail.yaml`;
-      const verifyPath = `starters/${lang}/.github/workflows/verify.yml`;
-
-      const handrailBuf = mainTree.get(handrailPath);
-      const verifyBuf = mainTree.get(verifyPath);
-
-      if (!handrailBuf) {
-        diagnostics.push({
-          ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
-          severity: 'error',
-          filePath: handrailPath,
-          message: `Starter for language '${lang}' is missing handrail.yaml`,
-        });
-      } else {
-        try {
-          const parsed = YAML.parse(handrailBuf.toString('utf-8'));
-          const validated = StarterHandrailSchema.safeParse(parsed);
-          if (!validated.success) {
-            diagnostics.push({
-              ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
-              severity: 'error',
-              filePath: handrailPath,
-              message: `handrail.yaml invalid for starter '${lang}': ${validated.error.issues[0]?.message}`,
-            });
-          }
-        } catch (err: any) {
-          diagnostics.push({
-            ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
-            severity: 'error',
-            filePath: handrailPath,
-            message: `Syntax error in ${handrailPath}: ${err.message}`,
-          });
-        }
-      }
-
-      if (!verifyBuf) {
-        diagnostics.push({
-          ruleId: LINT_RULES.STARTER_HANDRAIL_EXISTS,
-          severity: 'error',
-          filePath: verifyPath,
-          message: `Starter for language '${lang}' is missing .github/workflows/verify.yml`,
-        });
+    if (isSingleLanguageRepo(mainTree, workshopConfig)) {
+      const langLabel = workshopConfig.language || workshopConfig.languages[0] || 'default';
+      validateStarterFiles(mainTree, 'starter', langLabel, diagnostics);
+    } else {
+      for (const lang of workshopConfig.languages) {
+        validateStarterFiles(mainTree, `starters/${lang}`, `language '${lang}'`, diagnostics);
       }
     }
   }
@@ -418,19 +441,37 @@ export function lintChapterBranch(
     }
   }
 
-  // 5. RULE-008: Every chapter has solutions/<lang> (warning)
+  // 5. RULE-008: Every chapter has solution/ (single-language) or solutions/<lang>/ (multi-language)
   if (workshopConfig) {
-    for (const lang of workshopConfig.languages) {
-      const solutionPrefix = `solutions/${lang}/`;
-      const hasSolution = Array.from(tree.keys()).some((k) => k.startsWith(solutionPrefix));
+    const isSingle =
+      workshopConfig.repo_layout === 'single-language' ||
+      Boolean(workshopConfig.language) ||
+      Array.from(tree.keys()).some((k) => k.startsWith('solution/'));
 
+    if (isSingle) {
+      const hasSolution = Array.from(tree.keys()).some((k) => k.startsWith('solution/'));
       if (!hasSolution) {
+        const langLabel = workshopConfig.language || workshopConfig.languages[0] || 'default';
         diagnostics.push({
           ruleId: LINT_RULES.CHAPTER_SOLUTIONS_EXIST,
           severity: 'warning',
-          filePath: `solutions/${lang}/`,
-          message: `${prefix} Missing reference solution folder 'solutions/${lang}/' for declared language '${lang}'`,
+          filePath: 'solution/',
+          message: `${prefix} Missing reference solution folder 'solution/' for language '${langLabel}'`,
         });
+      }
+    } else {
+      for (const lang of workshopConfig.languages) {
+        const solutionPrefix = `solutions/${lang}/`;
+        const hasSolution = Array.from(tree.keys()).some((k) => k.startsWith(solutionPrefix));
+
+        if (!hasSolution) {
+          diagnostics.push({
+            ruleId: LINT_RULES.CHAPTER_SOLUTIONS_EXIST,
+            severity: 'warning',
+            filePath: `solutions/${lang}/`,
+            message: `${prefix} Missing reference solution folder 'solutions/${lang}/' for declared language '${lang}'`,
+          });
+        }
       }
     }
   }

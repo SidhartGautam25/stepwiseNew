@@ -42,17 +42,24 @@ export function buildWorkshopSnapshot(options: BuildSnapshotOptions): WorkshopSn
     throw new Error(`Cannot build snapshot: overview.md missing sections: ${missingSections.join(', ')}`);
   }
 
-  // 3. Starters
+  // 3. Starters (supports both single-language `starter/` and legacy multi-language `starters/<lang>/`)
   const starters: StarterSnapshot[] = [];
-  for (const lang of workshop.languages) {
-    const handrailYamlBuf = mainTree.get(`starters/${lang}/handrail.yaml`);
+  const isSingleRepo =
+    workshop.repo_layout === 'single-language' ||
+    Boolean(workshop.language) ||
+    (mainTree.has('starter/handrail.yaml') &&
+      !workshop.languages.some((l) => mainTree.has(`starters/${l}/handrail.yaml`)));
+
+  if (isSingleRepo) {
+    const repoLang = workshop.language || workshop.languages[0];
+    const handrailYamlBuf = mainTree.get('starter/handrail.yaml') || mainTree.get(`starters/${repoLang}/handrail.yaml`);
     if (!handrailYamlBuf) {
-      throw new Error(`Cannot build snapshot: missing starters/${lang}/handrail.yaml`);
+      throw new Error(`Cannot build snapshot: missing starter/handrail.yaml for language '${repoLang}'`);
     }
     const config = StarterHandrailSchema.parse(YAML.parse(handrailYamlBuf.toString('utf-8')));
 
+    const starterPrefix = mainTree.has('starter/handrail.yaml') ? 'starter/' : `starters/${repoLang}/`;
     const starterFiles: Record<string, string> = {};
-    const starterPrefix = `starters/${lang}/`;
 
     for (const [filePath, buf] of mainTree.entries()) {
       if (filePath.startsWith(starterPrefix)) {
@@ -65,10 +72,37 @@ export function buildWorkshopSnapshot(options: BuildSnapshotOptions): WorkshopSn
     }
 
     starters.push({
-      language: lang,
+      language: repoLang,
       config,
       files: starterFiles,
     });
+  } else {
+    for (const lang of workshop.languages) {
+      const handrailYamlBuf = mainTree.get(`starters/${lang}/handrail.yaml`);
+      if (!handrailYamlBuf) {
+        throw new Error(`Cannot build snapshot: missing starters/${lang}/handrail.yaml`);
+      }
+      const config = StarterHandrailSchema.parse(YAML.parse(handrailYamlBuf.toString('utf-8')));
+
+      const starterFiles: Record<string, string> = {};
+      const starterPrefix = `starters/${lang}/`;
+
+      for (const [filePath, buf] of mainTree.entries()) {
+        if (filePath.startsWith(starterPrefix)) {
+          const relativePath = filePath.substring(starterPrefix.length);
+          if (relativePath && !relativePath.startsWith('.git/')) {
+            const sha = crypto.createHash('sha256').update(buf).digest('hex');
+            starterFiles[relativePath] = sha;
+          }
+        }
+      }
+
+      starters.push({
+        language: lang,
+        config,
+        files: starterFiles,
+      });
+    }
   }
 
   // 4. Chapters in defined sequence from workshop.chapters

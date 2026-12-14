@@ -7,6 +7,8 @@ export const WorkshopSchema = z.object({
   difficulty: z.enum(['beginner', 'intermediate', 'advanced']),
   estimated_hours: z.number().int().positive('Estimated hours must be positive'),
   access: z.enum(['free', 'paid']).default('free'),
+  language: z.string().min(1).optional(),
+  repo_layout: z.enum(['single-language', 'multi-language']).optional(),
   languages: z.array(z.string().min(1)).min(1, 'At least one language is required'),
   prerequisites: z.array(z.string()).default([]),
   chapters: z.array(z.string().min(1)).min(1, 'At least one chapter id is required'),
