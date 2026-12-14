@@ -60,20 +60,39 @@ enum IngestStatus {
 }
 
 model Workshop {
-  id                String            @id @default(uuid())
-  slug              String            @unique
-  repoFullName      String            @map("repo_full_name")
-  installationId    String?           @map("installation_id")
-  access            String            @default("public")
-  status            String            @default("active")
-  latestPublishedId String?           @map("latest_published_id")
-  createdAt         DateTime          @default(now()) @map("created_at")
-  updatedAt         DateTime          @updatedAt @map("updated_at")
+  id                String                 @id @default(uuid())
+  slug              String                 @unique
+  repoFullName      String?                @map("repo_full_name")
+  installationId    String?                @map("installation_id")
+  access            String                 @default("public")
+  status            String                 @default("active")
+  latestPublishedId String?                @map("latest_published_id")
+  createdAt         DateTime               @default(now()) @map("created_at")
+  updatedAt         DateTime               @updatedAt @map("updated_at")
 
   versions          WorkshopVersion[]
   ingestRuns        IngestRun[]
+  languageRepos     WorkshopLanguageRepo[]
 
   @@map("workshops")
+  @@schema("catalog")
+}
+
+model WorkshopLanguageRepo {
+  id             String   @id @default(uuid())
+  workshopId     String   @map("workshop_id")
+  language       String
+  repoFullName   String   @unique @map("repo_full_name")
+  installationId String?  @map("installation_id")
+  isPrimary      Boolean  @default(false) @map("is_primary")
+  lastMainSha    String?  @map("last_main_sha")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  workshop       Workshop @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+
+  @@unique([workshopId, language])
+  @@map("workshop_language_repos")
   @@schema("catalog")
 }
 
@@ -196,16 +215,18 @@ model Artifact {
 }
 
 model IngestRun {
-  id         String        @id @default(uuid())
-  workshopId String        @map("workshop_id")
-  trigger    IngestTrigger
-  mainSha    String?       @map("main_sha")
-  status     IngestStatus  @default(pending)
-  error      String?
-  logExcerpt String?       @map("log_excerpt")
-  createdAt  DateTime      @default(now()) @map("created_at")
+  id           String        @id @default(uuid())
+  workshopId   String        @map("workshop_id")
+  language     String?
+  repoFullName String?       @map("repo_full_name")
+  trigger      IngestTrigger
+  mainSha      String?       @map("main_sha")
+  status       IngestStatus  @default(pending)
+  error        String?
+  logExcerpt   String?       @map("log_excerpt")
+  createdAt    DateTime      @default(now()) @map("created_at")
 
-  workshop   Workshop      @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+  workshop     Workshop      @relation(fields: [workshopId], references: [id], onDelete: Cascade)
 
   @@index([workshopId, createdAt])
   @@map("ingest_runs")

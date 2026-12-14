@@ -4,4 +4,6 @@ export interface IngestJob {
   force?: boolean;
   mainSha?: string;
   installationId?: string;
+  language?: string;
+  repoFullName?: string;
 }

@@ -9,7 +9,8 @@ export const API_CONFIG = {
     enroll: (slug: string) => `/v1/workshops/${slug}/enroll`,
     workshopProgress: (slug: string) => `/v1/workshops/${slug}/progress`,
     allProgress: '/v1/progress',
-    starterInfo: (slug: string, language: string) => `/v1/starters/${slug}/${language}`,
+    starterInfo: (slug: string, language: string) =>
+      `/v1/workshops/${slug}/starter?language=${encodeURIComponent(language)}`,
     createPaymentOrder: '/v1/payments/orders',
     verifyPayment: '/v1/payments/verify',
     paymentHistory: '/v1/payments/history',

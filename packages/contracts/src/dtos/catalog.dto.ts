@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { StarterInstructionsSchema } from './starter.dto.js';
 
 export const ContentLevelSchema = z.enum(['beginner', 'intermediate', 'expert']);
 export type ContentLevel = z.infer<typeof ContentLevelSchema>;
@@ -198,10 +199,15 @@ export type AccessCheckV1 = z.infer<typeof AccessCheckSchema>;
 
 export const StarterDownloadUrlSchema = z.object({
   url: z.string(),
+  downloadUrl: z.string().optional(),
   filename: z.string(),
+  workshopSlug: z.string().optional(),
   language: z.string(),
   version: z.string(),
+  checksum: z.string().optional(),
+  fileSize: z.number().optional(),
   expiresAt: z.string(),
+  instructions: StarterInstructionsSchema.optional(),
 });
 export type StarterDownloadUrlV1 = z.infer<typeof StarterDownloadUrlSchema>;
 

@@ -87,6 +87,8 @@ describe('DeliveryService (Gated Starters)', () => {
     mockPrisma.artifact.findFirst.mockResolvedValue({
       id: 'art-starter-go',
       storageKey: 'workshops/build-http-server/1.0.0/starters/go.zip',
+      sha256: 'abc123deadbeef',
+      size: 4096,
     });
 
     accessPolicyFake.setAccess('learner-1', 'build-http-server', {
@@ -98,9 +100,14 @@ describe('DeliveryService (Gated Starters)', () => {
     const res = await deliveryService.getStarterDownloadUrl('build-http-server', 'go', mockUser);
 
     expect(res.url).toBe('https://minio.local/signed-starter-url?sig=abc');
+    expect(res.downloadUrl).toBe('https://minio.local/signed-starter-url?sig=abc');
+    expect(res.workshopSlug).toBe('build-http-server');
     expect(res.language).toBe('go');
     expect(res.filename).toBe('build-http-server-go-starter.zip');
     expect(res.version).toBe('1.0.0');
+    expect(res.checksum).toBe('abc123deadbeef');
+    expect(res.fileSize).toBe(4096);
+    expect(res.instructions?.gitRemote).toContain('build-http-server-go.git');
     expect(mockStorage.getSignedDownloadUrl).toHaveBeenCalledWith(
       'workshops/build-http-server/1.0.0/starters/go.zip',
       300,

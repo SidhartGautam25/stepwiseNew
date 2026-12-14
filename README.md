@@ -71,18 +71,19 @@ flowchart TD
     end
 
     subgraph Services["Microservices (NestJS)"]
-        CatalogSvc["catalog-service (:4001)\nSchema: catalog"]
-        StarterSvc["starter-service (:4002)\nSchema: starter"]
+        CatalogSvc["catalog-service (:4001)\nSchema: catalog (Content + S3 Starters)"]
         VerifySvc["verification-service (:4003)\nSchema: verification"]
-        ProgressSvc["progress-service (:4004)\nSchema: progress"]
+        ProfileSvc["profile-service (:4004)\nSchema: profile_svc"]
         RealtimeSvc["realtime-service (:4005)\nSSE Streaming"]
+        AuthSvc["auth-service (:4006)\nSchema: auth_svc"]
+        PaymentSvc["payment-service (:4007)\nSchema: payment_svc"]
     end
 
     subgraph Backing["Infrastructure Services"]
         PG[(PostgreSQL 16\nDedicated Schemas)]
         RMQ{{RabbitMQ Event Bus}}
         RedisCache[(Redis 7\nPub/Sub & Throttling)]
-        S3Bucket[(MinIO S3\nStarter Templates)]
+        S3Bucket[(MinIO / S3\nStarter Zips & Test Bundles)]
     end
 
     LocalIDE -->|git push| GitClient
@@ -95,20 +96,22 @@ flowchart TD
     Web -.->|SSE Stream| Gateway
 
     Gateway --> CatalogSvc
-    Gateway --> StarterSvc
     Gateway --> VerifySvc
-    Gateway --> ProgressSvc
+    Gateway --> ProfileSvc
     Gateway --> RealtimeSvc
+    Gateway --> AuthSvc
+    Gateway --> PaymentSvc
 
-    CatalogSvc --> PG
-    StarterSvc --> PG & S3Bucket
+    CatalogSvc --> PG & S3Bucket & RMQ
     VerifySvc --> PG & RMQ
-    ProgressSvc --> PG & RMQ
+    ProfileSvc --> PG & RMQ
+    AuthSvc --> PG & RMQ
+    PaymentSvc --> PG & RMQ
     RealtimeSvc --> RedisCache
 
     VerifySvc -.->|emit run.completed| RMQ
-    RMQ -.->|consume| ProgressSvc
-    ProgressSvc -.->|emit step.unlocked| RMQ
+    RMQ -.->|consume| ProfileSvc
+    ProfileSvc -.->|emit step.unlocked| RMQ
     RMQ -.->|publish| RealtimeSvc
     RealtimeSvc -.->|SSE live update| Web
 ```
@@ -122,31 +125,35 @@ flowchart TD
 ├── apps/
 │   └── web/                     # Next.js 15 (App Router, Tailwind CSS, TanStack Query, Zustand)
 ├── services/
-│   ├── api-gateway/             # Port 4000: Edge routing, JWT validation, SSE passthrough
-│   ├── catalog-service/         # Port 4001: Workshops, chapters, steps & 3-level MDX content
-│   ├── starter-service/         # Port 4002: Starter bundling and MinIO/S3 signed download URLs
+│   ├── api-gateway/             # Port 4000: Edge routing, JWT/CSRF validation, SSE passthrough
+│   ├── catalog-service/         # Port 4001: Multi-repo workshop ingest, 3-level content & S3 starter delivery
+│   ├── starter-service/         # Port 4002: Legacy starter service (superseded by catalog-service S3 delivery)
 │   ├── verification-service/    # Port 4003: GitHub OIDC token validation & run telemetry
-│   ├── progress-service/        # Port 4004: User enrollment and sequential step unlocks
-│   └── realtime-service/        # Port 4005: Redis pub/sub to SSE live event bridge
+│   ├── profile-service/         # Port 4004: User profiles, preferences, enrollments & step unlocks
+│   ├── progress-service/        # Port 4004: Legacy progress module
+│   ├── realtime-service/        # Port 4005: Redis pub/sub to SSE live event bridge
+│   ├── auth-service/            # Port 4006: Auth session cookies, JWT refresh & revocation
+│   └── payment-service/         # Port 4007: Razorpay checkout orders, verification & webhooks
 ├── packages/
 │   ├── contracts/               # Shared Zod schemas, TypeScript DTOs, event definitions
 │   ├── auth/                    # Jose Supabase JWT verification (JWKS + HS256 fallback), NestJS guard
-│   └── common/                  # Structured logger, correlation ID middleware, exception filters
-├── content/                     # Workshop content repository (MDX, YAML, tests, starters)
-│   ├── build-your-own-redis/    # Build Redis: TCP handshake, RESP protocol, GET/SET, TTL (Go, Python)
-│   ├── build-your-own-react/    # Build React: createElement, VDOM renderer, Concurrent Fiber, useState (TS, JS)
-│   ├── build-your-own-git/      # Build Git: blobs, cat-file, hash-object, tree & commit objects (Go, Python)
-│   └── build-your-own-npm/      # Build npm: registry manifest, dependency resolution, tarballs, lockfile (TS, Go)
+│   ├── common/                  # Structured logging, correlation ID middleware, exception filters
+│   └── content-core/            # Workshop schemas, markdown parsers, 12-rule linter & deterministic packagers
 ├── tools/
-│   ├── content-linter/          # Content validator (enforces 3 levels, tests, sequential order)
-│   └── runner/                  # Go black-box test runner package (for actions & phase 2 CLI)
+│   ├── author/                  # Standalone global CLI (`handrail-author`) for external multi-repo workshops
+│   ├── runner/                  # Go black-box test runner package
+│   └── db-push.ts               # Self-healing multi-service Prisma schema push & client generation
 ├── infra/
-│   ├── docker-compose.yml       # Local PostgreSQL, RabbitMQ, Redis, MinIO orchestration
+│   ├── docker-compose.yml       # Local PostgreSQL, RabbitMQ, Redis, MinIO, GoTrue orchestration
 │   └── init-db.sql              # Database schema initialization script
+├── plans/
+│   └── content-management.md    # External multi-repo content & CLI architecture plan
 └── docs/
     ├── architecture.md          # Complete architectural specification
+    ├── authoring.md             # Workshop creator & external multi-repo CLI manual
+    ├── catalog-service.md       # Catalog service architecture & API operations
     ├── assumptions.md           # Log of baseline architectural assumptions
-    └── adr/                     # Architecture Decision Records (ADRs 0001 - 0006)
+    └── adr/                     # Architecture Decision Records (ADRs 0001 - 0013)
 ```
 
 ---
@@ -176,29 +183,21 @@ flowchart TD
 - Configured with unbuffered SSE pass-through headers (`X-Accel-Buffering: no`, `Cache-Control: no-cache`) to ensure live streaming events are never buffered.
 
 ### 3. `services/catalog-service`
-- Manages the workshop content catalog stored in PostgreSQL schema `catalog`.
-- Isolated Prisma client (`src/generated/client`) avoiding multi-service monorepo conflicts.
-- Ingestion endpoint: `POST /internal/content/sync` (secured by CI `x-internal-token`) to load filesystem content into PostgreSQL.
+- Manages the workshop content catalog stored in PostgreSQL schema `catalog` and deterministic artifacts stored in MinIO/S3 (`handrail-catalog` bucket).
+- Supports **multi-repo language tracks** (`WorkshopLanguageRepo`: 1 Git repo per `(workshop, language)`) ingested via GitHub App webhooks (`POST /v1/github/content-webhook`), Admin API (`/v1/admin/workshops`), or local external repos (`CONTENT_SOURCE=local` + `CONTENT_LOCAL_REPOS`).
+- Generates short-lived presigned S3 starter download URLs (`GET /v1/workshops/:slug/starter?language=`) using `S3_PUBLIC_ENDPOINT`.
 - Public APIs:
-  - `GET /v1/workshops`: Catalog list with metadata and total steps.
-  - `GET /v1/workshops/:slug`: Complete overview, what we build, what you learn, prerequisites, limitations, and syllabus.
-  - `GET /v1/workshops/:slug/steps/:stepSlug?level=`: Step task, theory, hints, acceptance tests, and all-level content bundles.
+  - `GET /v1/workshops`: Catalog list with metadata, languages, and total steps.
+  - `GET /v1/workshops/:slug`: Complete overview, prerequisites, limitations, languages, and syllabus.
+  - `GET /v1/workshops/:slug/chapters/:chapterId` & `/steps/:stepId?level=`: Gated 3-level content endpoints.
 
-### 4. `services/starter-service`
-- Packages starter template archives (`starters/<language>`) with `handrail.yaml` and `.github/workflows/verify.yml`.
-- Uploads archives to MinIO/S3 object storage and generates signed, short-lived download URLs for enrolled learners.
+### 4. `services/auth-service` (`:4006`) & `services/payment-service` (`:4007`)
+- `auth-service`: Proxies Supabase GoTrue, sets HttpOnly session cookies, handles token refresh and Redis revocation.
+- `payment-service`: Creates Razorpay checkout orders, verifies HMAC payment signatures, processes Razorpay webhooks, and notifies `profile-service` to auto-enroll purchasers.
 
-### 5. `services/verification-service`
-- Handles GitHub repository links (`repo_links`).
-- Validates GitHub Actions OIDC tokens against `https://token.actions.githubusercontent.com`.
-- Issues test bundles and nonces for `POST /v1/verify/runs`.
-- Computes server-side pass/fail verdicts on `POST /v1/verify/runs/:id/result`.
-- Enforces single-use `(run_id, run_attempt)` replay protection.
-
-### 6. `services/progress-service`
-- Manages learner enrollments: `(user_id, workshop_id, language)`.
-- Tracks step states: `LOCKED`, `AVAILABLE`, `COMPLETED`.
-- Enforces strict sequential unlocking via `global_order` across chapters.
+### 5. `services/verification-service` (`:4003`) & `services/profile-service` (`:4004`)
+- `verification-service`: Handles GitHub repository links, validates GitHub Actions OIDC tokens, issues test bundles (`GET /internal/versions/:versionId/chapters/:chapterId/tests`), and computes pass/fail verdicts.
+- `profile-service`: Stores learner profiles, preferences, workshop enrollments, step progression (`LOCKED`, `AVAILABLE`, `COMPLETED`), and access gating policy for `catalog-service`.
 
 ### 7. `services/realtime-service`
 - Subscribes to Redis channels for test run and step progression events.
@@ -216,41 +215,49 @@ flowchart TD
 
 You can run Handrail locally using any of the three workflows below.
 
-### ⚡ Quick Start (TL;DR)
-To start developing immediately on your local machine:
+### ⚡ Quick Start (TL;DR — Fresh Clone)
+To start developing immediately after cloning:
 
 ```bash
-# 1. Start backing services (PostgreSQL, RabbitMQ, Redis, MinIO, GoTrue Auth)
+# 1. Copy environment template
+cp .env.example .env
+
+# 2. Install monorepo dependencies
+pnpm install
+
+# 3. Start backing services (PostgreSQL, RabbitMQ, Redis, MinIO, GoTrue Auth)
 docker compose --env-file .env -f infra/docker-compose.yml up -d
 
-# 2. Generate Prisma Client SDKs across all 6 microservices
-pnpm db:generate
-
-# 3. Push Prisma database schemas & extensions to PostgreSQL
+# 4. Generate Prisma clients & push all microservice schemas to PostgreSQL
 pnpm db:push
 
-# 4. Populate workshop content from /content into PostgreSQL
-pnpm content:sync
+# 5. Build shared packages and link the global authoring CLI (one-time)
+pnpm --filter @app/content-core build
+pnpm --filter handrail-author build
+cd tools/author && npm link && cd ../..
 
-# 5. Start all microservices (:4000-:4005) and web client (:3000)
+# 6. Start all microservices (:4000-:4007) and web client (:3000)
 pnpm dev
 ```
-> **Note on Content Storage**: Workshop content strictly originates from the PostgreSQL database (`catalog` schema). There is no filesystem fallback in the runtime services. Running `pnpm content:sync` populates all 4 workshops (`build-your-own-redis`, `build-your-own-react`, `build-your-own-git`, `build-your-own-npm`) directly into PostgreSQL so they are immediately queryable.
+> **Note on Content Storage**: Workshop content lives **outside** this application monorepo in dedicated per-language Git repositories (e.g. `D:\workshops\<slug>\<slug>-<lang>`), ingested by `catalog-service` into PostgreSQL (`catalog` schema) and MinIO/S3 (`handrail-catalog` bucket). Running `pnpm db:push` no longer depends on an in-repo `content/` directory.
 
 Then open [http://localhost:3000/workshops](http://localhost:3000/workshops) in your browser.
 
 ---
 
-### 📋 Developer Workflow Cheat Sheet: What to Run & When
+### 📋 Developer & Content Author Workflow Cheat Sheet
 
-| Task / Scenario | Commands to Run | Why / What Happens |
+| Role / Scenario | Commands to Run | Why / What Happens |
 |---|---|---|
-| **1. First-Time Setup** *(Fresh Clone)* | `pnpm install`<br>`docker compose --env-file .env -f infra/docker-compose.yml up -d`<br>`pnpm db:generate`<br>`pnpm db:push`<br>`pnpm content:sync` | Installs dependencies, boots backing infrastructure, generates Prisma clients across all 6 microservices, creates tables/schemas in Postgres, and seeds content into the database. |
-| **2. Day-to-Day Development** | `docker compose -f infra/docker-compose.yml up -d`<br>`pnpm dev` | Starts containers (if stopped) and launches all microservices and Next.js web with live hot-reloading. |
-| **3. Changing Prisma Database Schemas** | Edit `services/<service>/prisma/schema.prisma`<br>`pnpm db:push` | `pnpm db:push` synchronizes your schema changes to PostgreSQL **and** automatically regenerates all TypeScript Prisma client types. |
-| **4. Changing Content in `/content`** | Edit markdown/YAML files in `/content`<br>`pnpm content:sync` | Re-validates content against Zod schemas and synchronizes updated chapters, steps, theory, and tests into PostgreSQL. |
-| **5. Changing Backend / Frontend Code** | Just save the file | `pnpm dev` runs `tsx watch` for NestJS services and Next.js Fast Refresh for the web app. No restarts required. |
-| **6. Pulling New Commits (`git pull`)** | `pnpm install`<br>`pnpm db:push` | Updates dependencies, pushes any database changes from teammates to PostgreSQL, and refreshes Prisma types. |
+| **1. First-Time App Setup** *(Fresh Clone)* | `cp .env.example .env`<br>`pnpm install`<br>`docker compose --env-file .env -f infra/docker-compose.yml up -d`<br>`pnpm db:push`<br>`pnpm --filter @app/content-core build && pnpm --filter handrail-author build`<br>`cd tools/author && npm link` | Installs dependencies, boots infrastructure, initializes all microservice Postgres schemas (`auth_svc`, `profile_svc`, `catalog`, `starter`, `verification`, `progress`, `payment_svc`), and installs `handrail-author` globally. |
+| **2. Day-to-Day App Development** | `docker compose -f infra/docker-compose.yml up -d`<br>`pnpm dev` | Boots backing containers and runs all NestJS services + Next.js web with live hot-reloading (`tools/dev-runner.js`). |
+| **3. Changing Prisma Database Schemas** | Edit `services/<service>/prisma/schema.prisma`<br>`pnpm db:push` | Pushes schema changes to PostgreSQL and automatically regenerates TypeScript Prisma clients across all services. |
+| **4. Updating Shared Packages (`contracts` / `content-core`)** | `pnpm --filter @app/contracts build`<br>`pnpm --filter @app/content-core build`<br>`pnpm --filter handrail-author build` | Rebuilds shared workspace libraries and refreshes the standalone `handrail-author` CLI bundle (`dist/cli.bundle.mjs`). |
+| **5. Pulling New Commits (`git pull`)** | `pnpm install`<br>`pnpm db:push`<br>`pnpm --filter handrail-author build` | Updates dependencies, applies any new DB schema changes, and updates the global CLI bundle. |
+| **6. Creating a New External Workshop** *(Outside Monorepo)* | `cd D:\workshops`<br>`handrail-author new-workshop build-your-own-dns --languages go,python --org <org>` | Scaffolds `_curriculum/`, `.handrail-workspace.yaml`, and 1 Git repository per language (`<slug>-go`, `<slug>-python`, etc.). |
+| **7. Day-to-Day Content Updates** *(Outside Monorepo)* | Edit `_curriculum/` or `<slug>-<lang>/solution/`<br>`handrail-author sync-content --commit`<br>`handrail-author lint` -> `cascade` -> `push`<br>`handrail-author remote sync`<br>`handrail-author remote publish <semver>` | Syncs canonical markdown & tests across all language repos, validates all 12 lint rules, pushes to GitHub, triggers `catalog-service` ingest, and promotes a new immutable SemVer release. |
+
+See [docs/authoring.md](docs/authoring.md) for the complete external multi-repo authoring manual, and [docs/author-cli.md](docs/author-cli.md) for publishing, installing, and updating `handrail-author`.
 
 ---
 
@@ -338,25 +345,42 @@ pnpm db:generate
 ```bash
 pnpm db:push
 ```
-*This connects to your running PostgreSQL instance, initializes required extensions (`uuid-ossp`, `pgcrypto`) and auth schemas, and creates all tables across all 6 microservice schemas (`catalog`, `starter`, `verification`, `progress`, `auth_svc`, `profile_svc`).*
+*This connects to PostgreSQL, initializes required extensions (`uuid-ossp`, `pgcrypto`) and GoTrue schemas, and pushes all tables across `auth_svc`, `profile_svc`, `catalog`, `starter`, `verification`, `progress`, and `payment_svc`.*
 
 > **Local Authentication Note**: When developing locally with Docker Compose, `auth-service` automatically handles GitHub OAuth and email/password authentication locally using the configured `SUPABASE_JWT_SECRET`. To connect to a live Supabase project, simply set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` in `.env`.
 
-#### 6. Start all backend microservices and the web app in parallel
+#### 6. Build and link the standalone Author CLI (one-time)
+```bash
+pnpm --filter @app/content-core build
+pnpm --filter handrail-author build
+cd tools/author
+npm link
+cd ../..
+```
+
+#### 7. Start all backend microservices and the web app in parallel
 ```bash
 pnpm dev
 ```
-*This starts the API Gateway on port `4000`, Catalog Service on `4001`, Starters on `4002`, Verification on `4003`, Progress on `4004`, Realtime on `4005`, and Next.js Web on `3000` with live hot-reloading.*
+*This starts API Gateway (`:4000`), Catalog Service (`:4001`), Starter Service (`:4002`), Verification (`:4003`), Profile/Progress (`:4004`), Realtime (`:4005`), Auth Service (`:4006`), Payment Service (`:4007`), and Next.js Web (`:3000`).*
 
-#### 7. Sync workshop content into the catalog database
-In a second terminal window (while `pnpm dev` is running):
+#### 8. Create & publish an external workshop (outside the monorepo)
+In a separate directory outside `stepwsie` (e.g. `D:\workshops`):
+- If testing **locally without GitHub**, set `CONTENT_SOURCE=local` and `CONTENT_LOCAL_REPOS=D:\workshops` in `.env`.
+- Run:
 ```bash
-pnpm content:sync
+cd D:\workshops
+handrail-author new-workshop build-your-own-dns --languages go,python
+cd build-your-own-dns
+handrail-author new-chapter parse-header
+handrail-author sync-content --commit
+handrail-author lint
+handrail-author login --api-url http://localhost:4000
+handrail-author remote register
+handrail-author remote sync
+handrail-author remote publish 1.0.0
 ```
-*(This cross-platform Node script reads `/content`, verifies schemas, and syncs all chapters, steps, tests, and MDX contents across all 3 levels into PostgreSQL without needing `curl` or manual headers).*
-
-#### 8. Open the application
-Navigate to [http://localhost:3000/workshops](http://localhost:3000/workshops) to explore the workshops catalog and start building.
+Navigate to [http://localhost:3000/workshops](http://localhost:3000/workshops) to view and enroll in the published workshop.
 
 ---
 
@@ -392,21 +416,20 @@ docker compose -f infra/docker-compose.yml logs -f
    pnpm build
    pnpm db:push
    pnpm dev
-   
-   # In another terminal window:
-   pnpm content:sync
    ```
 
 ---
 
 ### 💡 Common Troubleshooting & Tips
 
-- **`The table 'auth_svc.outbox_event' (or 'catalog.workshops') does not exist in the current database`**:
-  - Run `pnpm db:push`. This pushes Prisma schemas to your PostgreSQL instance and creates all required tables across all microservice schemas (`auth_svc`, `profile_svc`, `catalog`, `starter`, `verification`, `progress`).
+- **`The table 'auth_svc.outbox_event' (or 'catalog.workshop_language_repos') does not exist in the current database`**:
+  - Run `pnpm db:push`. This pushes Prisma schemas to PostgreSQL and creates all required tables across all microservice schemas (`auth_svc`, `profile_svc`, `catalog`, `starter`, `verification`, `progress`, `payment_svc`).
 - **`Failed to load workshops: Failed to fetch`**:
   - Ensure `pnpm dev` is running in your terminal. This boots up the API Gateway on port `4000` and the Catalog Service on port `4001`.
-- **`'-H' is not recognized as an internal or external command` (Windows CMD)**:
-  - Do not use multiline bash `curl` commands on Windows. Always use the built-in cross-platform runner: `pnpm content:sync`.
+- **`Starter download fails in browser inside Docker`**:
+  - Ensure `S3_PUBLIC_ENDPOINT` in `.env` is set to a browser-reachable host (e.g. `http://localhost:9000` locally or `https://storage.<yourdomain>` in production) so presigned URLs are valid for client browsers.
+- **Running `handrail-author` outside the monorepo**:
+  - Run `pnpm --filter @app/content-core build && pnpm --filter handrail-author build`, then run `npm link` inside `tools/author`.
 
 ---
 
@@ -415,12 +438,15 @@ docker compose -f infra/docker-compose.yml logs -f
 | Service | Port | Base URL | Swagger / OpenAPI Docs | Purpose |
 |---|---|---|---|---|
 | **Web Frontend** | `3000` | `http://localhost:3000` | N/A | Next.js Learner Portal |
-| **API Gateway** | `4000` | `http://localhost:4000` | `http://localhost:4000/api/docs` | Edge routing, JWT validation, SSE passthrough |
-| **Catalog Service** | `4001` | `http://localhost:4001` | `http://localhost:4001/api/docs` | Workshop & step content catalog |
-| **Starter Service** | `4002` | `http://localhost:4002` | `http://localhost:4002/api/docs` | Starter templates & signed S3 downloads |
+| **API Gateway** | `4000` | `http://localhost:4000` | `http://localhost:4000/api/docs` | Edge routing, JWT/CSRF validation, SSE passthrough |
+| **Catalog Service** | `4001` | `http://localhost:4001` | `http://localhost:4001/api/docs` | Multi-repo workshop catalog, ingest & S3 starter downloads |
+| **Starter Service** *(Legacy)* | `4002` | `http://localhost:4002` | `http://localhost:4002/api/docs` | Legacy starter service (superseded by `catalog-service`) |
 | **Verification Service** | `4003` | `http://localhost:4003` | `http://localhost:4003/api/docs` | GitHub OIDC evaluation & test coordination |
-| **Progress Service** | `4004` | `http://localhost:4004` | `http://localhost:4004/api/docs` | User enrollments & step progression |
-| **Realtime Service** | `4005` | `http://localhost:4005` | `http://localhost:4005/api/docs` | SSE live stream (`/v1/realtime/events`) |
+| **Profile / Progress Service** | `4004` | `http://localhost:4004` | `http://localhost:4004/api/docs` | Profiles, enrollments, access policy & step progression |
+| **Realtime Service** | `4005` | `http://localhost:4005` | `http://localhost:4005/api/docs` | SSE live stream (`/v1/live`) |
+| **Auth Service** | `4006` | `http://localhost:4006` | `http://localhost:4006/api/docs` | Session cookies, login/signup/refresh & revocation |
+| **Payment Service** | `4007` | `http://localhost:4007` | `http://localhost:4007/api/docs` | Razorpay orders, verification & webhooks |
+| **GoTrue Auth** | `54321` | `http://localhost:54321` | N/A | Local Supabase Auth backend |
 | **PostgreSQL 16** | `5432` | `localhost:5432` | N/A | Database (`handrail_db`) |
 | **RabbitMQ Admin** | `15672` | `http://localhost:15672` | UI: `handrail` / `handrail_password` | AMQP Management Console |
 | **MinIO Console** | `9001` | `http://localhost:9001` | UI: `minioadmin` / `minioadminpassword` | S3 Object Storage Console |
@@ -435,55 +461,35 @@ Handrail maintains strict test suites across all packages and services:
 # Run all unit and integration tests across the monorepo
 pnpm test
 
-# Run tests for a specific package or service
+# Run tests for specific packages or services
 pnpm --filter @app/contracts test
+pnpm --filter @app/content-core test
 pnpm --filter @app/auth test
 pnpm --filter @app/common test
+pnpm --filter handrail-author test
 pnpm --filter api-gateway test
 pnpm --filter catalog-service test
-
-# Run the content linter on the content repository
-pnpm lint:content
+pnpm --filter profile-service test
+pnpm --filter payment-service test
 ```
 
 ---
 
-## 📚 Content Model & Linter
+## 📚 External Content Model & Linter
 
-Every workshop resides under `/content/<workshop-slug>`:
+Workshops are authored **outside** the application monorepo using `handrail-author`, with one Git repository per `(workshop, language)` and canonical shared Markdown & tests synced from `_curriculum/`:
 
-```
-content/build-your-own-redis/
-├── workshop.yaml                              # Title, summary, prerequisites, limitations, languages
-├── overview.mdx                               # Workshop introduction page
-├── chapters/
-│   ├── 01-tcp-handshake/
-│   │   ├── chapter.yaml                       # Chapter title & order index
-│   │   └── steps/
-│   │       ├── 01-bind-port/
-│   │       │   ├── step.yaml                  # Title, global_order, test definitions
-│   │       │   ├── task.beginner.mdx          # Beginner task walkthrough
-│   │       │   ├── task.intermediate.mdx      # Intermediate task specification
-│   │       │   ├── task.expert.mdx            # Expert terse specification
-│   │       │   ├── theory.beginner.mdx        # Beginner conceptual breakdown
-│   │       │   ├── theory.intermediate.mdx    # Intermediate protocol nuances
-│   │       │   ├── theory.expert.mdx          # Expert RFC reference
-│   │       │   ├── hints.*.mdx                # Optional level-specific hints
-│   │       │   └── tests/                     # Test definitions
-│   │       └── 02-respond-ping/
-│   └── 02-storage-engine/
-│       ├── 03-set-get-commands/
-│       └── 04-expiry-ttl/
-└── starters/
-    ├── go/                                    # Go starter template
-    └── python/                                # Python starter template
+```text
+D:\workshops\build-your-own-dns\
+├── .handrail-workspace.yaml
+├── _curriculum\
+│   ├── main\{workshop.yaml, overview.md}
+│   └── chapters\<chapterId>\handrail\{chapter.yaml, content\{beginner,intermediate,expert}.md, tests\}
+├── build-your-own-dns-go\            # main: starter/ | chapter/<id>: handrail/ + solution/
+└── build-your-own-dns-python\        # main: starter/ | chapter/<id>: handrail/ + solution/
 ```
 
-### The Content Linter (`pnpm lint:content`)
-The linter strictly enforces:
-1. Every step must contain valid MDX files for **all 3 levels** (`task.{beginner,intermediate,expert}.mdx` and `theory.{beginner,intermediate,expert}.mdx`).
-2. Every step must have at least one test defined in `step.yaml` or `tests/`.
-3. `global_order` must be sequential without gaps across all chapters (e.g. 1, 2, 3, 4...).
+See [docs/authoring.md](docs/authoring.md) for the full 12-rule linter reference, language template options (`go`, `javascript`, `typescript`, `python`, `java`, `rust`), GitHub provisioning, and publishing commands.
 
 ---
 

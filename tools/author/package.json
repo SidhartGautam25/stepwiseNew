@@ -1,25 +1,32 @@
 {
   "name": "handrail-author",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
+  "description": "Standalone CLI for authoring and publishing multi-repo workshops outside the platform monorepo",
   "type": "module",
   "bin": {
-    "handrail-author": "./dist/cli.js"
+    "handrail-author": "./dist/cli.bundle.mjs"
+  },
+  "files": [
+    "dist/cli.bundle.mjs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node scripts/bundle.mjs",
     "clean": "rimraf dist tsconfig.tsbuildinfo",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "prepublishOnly": "npm run build && npm test"
   },
-  "dependencies": {
-    "@app/content-core": "workspace:*",
-    "commander": "^13.1.0",
-    "yaml": "^2.7.0"
-  },
+  "dependencies": {},
   "devDependencies": {
+    "@app/content-core": "workspace:*",
     "@types/node": "^22.13.4",
+    "commander": "^13.1.0",
     "rimraf": "^6.0.1",
     "typescript": "^5.7.3",
-    "vitest": "^3.0.7"
+    "vitest": "^3.0.7",
+    "yaml": "^2.7.0"
   }
 }

@@ -296,4 +296,46 @@ Theory 2
     expect(report.valid).toBe(false);
     expect(report.diagnostics.some((d) => d.ruleId === LINT_RULES.HEADING_IDS_UNIQUE)).toBe(true);
   });
+
+  it('passes cleanly for single-language repo layout (starter/ and solution/)', () => {
+    const { mainTree, chapterTrees } = createValidWorkshopTrees();
+    mainTree.delete('starters/go/handrail.yaml');
+    mainTree.delete('starters/go/.github/workflows/verify.yml');
+    mainTree.set(
+      'workshop.yaml',
+      Buffer.from(`
+slug: build-your-own-dns
+title: Build your own DNS
+summary: Build a DNS server
+difficulty: intermediate
+estimated_hours: 8
+access: free
+language: go
+repo_layout: single-language
+languages: [go, python]
+prerequisites: [Sockets]
+chapters: [bind-port]
+      `),
+    );
+    mainTree.set(
+      'starter/handrail.yaml',
+      Buffer.from(`
+build: ["go", "build", "-o", "app", "."]
+run:
+  default: ["./app"]
+      `),
+    );
+    mainTree.set(
+      'starter/.github/workflows/verify.yml',
+      Buffer.from(`name: Verify\non: [push]\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n`),
+    );
+
+    const ch = chapterTrees.get('chapter/bind-port')!;
+    ch.set('solution/main.go', Buffer.from('package main\nfunc main() {}\n'));
+
+    const report = lintWorkshop({ mainTree, chapterTrees });
+    expect(report.valid).toBe(true);
+    expect(report.errorCount).toBe(0);
+    expect(report.warningCount).toBe(0);
+  });
 });

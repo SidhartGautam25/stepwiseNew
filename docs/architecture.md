@@ -23,25 +23,31 @@ Handrail is a guided learn-by-building platform for engineers. Learners build re
 ├── apps/
 │   └── web/                     # Next.js App Router (TanStack Query, Zustand, Tailwind, Supabase)
 ├── services/
-│   ├── api-gateway/             # Reverse proxy, JWT validation, rate limiting, SSE passthrough
-│   ├── catalog-service/         # Workshop, Chapter, Step catalog and 3-level MDX content
-│   ├── starter-service/         # Starter generation, MinIO/S3 artifact storage, signed URLs
-│   ├── verification-service/    # GitHub OIDC verification, test specs, run evaluation, webhooks
-│   ├── progress-service/        # Enrollment, step progression state, unlocks
-│   └── realtime-service/        # Redis pub/sub to SSE bridge for user live feedback
+│   ├── api-gateway/             # Port 4000: Reverse proxy, JWT/CSRF validation, rate limiting, SSE passthrough
+│   ├── catalog-service/         # Port 4001: Multi-repo Git ingestion, 3-level content, S3 presigned starter delivery
+│   ├── starter-service/         # Port 4002: Legacy starter metadata service (superseded by catalog-service DeliveryController)
+│   ├── verification-service/    # Port 4003: GitHub OIDC verification, test specs, run evaluation, webhooks
+│   ├── profile-service/         # Port 4004: User profiles, preferences, enrollment, step progression & access policy
+│   ├── progress-service/        # Port 4004: Legacy progress module (consolidated into profile-service)
+│   ├── realtime-service/        # Port 4005: Redis pub/sub to SSE bridge for user live feedback
+│   ├── auth-service/            # Port 4006: GoTrue proxy, cookie/JWT session issuing & revocation
+│   └── payment-service/         # Port 4007: Razorpay orders, HMAC verification, webhooks, purchase checks
 ├── packages/
 │   ├── contracts/               # Shared Zod schemas, TypeScript DTOs, Event definitions
 │   ├── auth/                    # Jose-based Supabase JWT validation (JWKS + HS256 fallback), NestJS guards
-│   └── common/                  # Structured logging, Correlation IDs, NestJS filters, Health checks
+│   ├── common/                  # Structured logging, Correlation IDs, NestJS filters, Health checks
+│   └── content-core/            # Workshop schemas, markdown parsers, 12-rule linter, deterministic zip/tar packagers
 ├── tools/
-│   └── runner/                  # Go test runner package (black-box TCP/HTTP/stdio test engine)
-├── content/                     # Workshops, chapters, steps (3-level MDX), starters
+│   ├── author/                  # Standalone bundled CLI (`handrail-author`) for external multi-repo workshop authoring
+│   ├── runner/                  # Go test runner package (black-box TCP/HTTP/stdio test engine)
+│   └── db-push.ts               # Self-healing multi-service Prisma schema push + client generation
 ├── infra/
 │   ├── docker-compose.yml       # Local development backing services and microservices
-│   ├── .env.example             # Global root environment reference
 │   └── verify-workflow/         # Pinned reusable GitHub Actions workflow
 └── docs/
     ├── architecture.md
+    ├── authoring.md
+    ├── catalog-service.md
     ├── assumptions.md
     └── adr/
 ```
@@ -75,16 +81,13 @@ Handrail is a guided learn-by-building platform for engineers. Learners build re
 - In-memory / Redis token-bucket rate limiting.
 
 ### 4.2 `catalog-service` (Port 4001)
-- Serves public workshops, chapters, and steps.
-- Handles 3-level content retrieval (`beginner`, `intermediate`, `expert`).
-- Provides internal sync endpoint `POST /internal/content/sync` secured by CI HMAC token.
-- Database schema: `catalog` (`workshops`, `workshop_languages`, `chapters`, `steps`, `step_tests`, `step_contents`).
+- Single source of truth for workshops, chapters, steps, 3-level content (`beginner`, `intermediate`, `expert`), and starter/test artifacts.
+- Ingests external multi-repo workshops (`WorkshopLanguageRepo`: 1 Git repository per `(workshop, language)`) via GitHub App webhooks (`/v1/github/content-webhook`), Admin API (`/v1/admin/workshops`), or local external Git paths (`CONTENT_LOCAL_REPOS`).
+- Packages deterministic starter `.zip` and test `.tar.gz` bundles into MinIO/S3 and generates short-lived presigned starter download URLs (`GET /v1/workshops/:slug/starter?language=`) using `S3_PUBLIC_ENDPOINT`.
+- Database schema: `catalog` (`workshops`, `workshop_language_repos`, `workshop_versions`, `chapters`, `chapter_intros`, `steps`, `step_contents`, `workshop_overviews`, `artifacts`, `ingest_runs`, `audit_events`).
 
-### 4.3 `starter-service` (Port 4002)
-- Bundles starter code templates for chosen `(workshop, language)`.
-- Uploads starter ZIP archives to MinIO/S3.
-- Generates pre-signed short-lived download URLs for enrolled learners.
-- Database schema: `starter` (`starter_templates`).
+### 4.3 `starter-service` (Port 4002 — Legacy)
+- Retained for backward compatibility; active web starter downloads now route directly through `catalog-service` (`GET /v1/workshops/:slug/starter?language=`) using MinIO/S3 presigned URLs rather than reading monorepo disk files.
 
 ### 4.4 `verification-service` (Port 4003)
 - Handles GitHub App repository linking (`repo_links`).
